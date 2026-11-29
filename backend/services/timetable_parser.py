@@ -26,7 +26,6 @@ import pdfplumber
 
 logger = logging.getLogger(__name__)
 
-PDF_FILENAME = "Emploi_du_temps_Classes_Sem2.pdf"
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = BACKEND_DIR.parent
 
@@ -118,11 +117,11 @@ def _absolute_candidates(values: list[Path]) -> list[Path]:
 
 
 def resolve_pdf_path(pdf_path: str | Path | None = None) -> Path:
-    """Locate the timetable PDF.
+    """Resolve an explicitly supplied timetable PDF path.
 
-    Precedence: explicit argument -> ``TIMETABLE_PDF_PATH`` -> repository
-    root -> backend directory -> current working directory. An explicitly
-    configured path that does not exist is an error (no silent fallback).
+    The API uploads PDFs to a temporary path and always passes that path here.
+    ``TIMETABLE_PDF_PATH`` remains available for local CLI use, but there is no
+    repository-bundled PDF fallback.
     """
     explicit: list[Path] = []
     if pdf_path:
@@ -131,28 +130,19 @@ def resolve_pdf_path(pdf_path: str | Path | None = None) -> Path:
     if env_path:
         explicit.append(Path(env_path).expanduser())
 
-    if explicit:
-        candidates = _absolute_candidates(explicit)
-        for candidate in candidates:
-            if candidate.is_file():
-                return candidate
-        searched = "\n".join(f"  - {path}" for path in candidates)
+    if not explicit:
         raise TimetableFileNotFound(
-            "The configured timetable PDF was not found. Check "
-            "TIMETABLE_PDF_PATH.\nSearched:\n" + searched
+            "No timetable PDF was supplied. Upload a PDF or set TIMETABLE_PDF_PATH."
         )
 
-    candidates = _absolute_candidates(
-        [Path(PDF_FILENAME), Path(BACKEND_DIR) / PDF_FILENAME]
-    )
+    candidates = _absolute_candidates(explicit)
     for candidate in candidates:
         if candidate.is_file():
             return candidate
 
     searched = "\n".join(f"  - {path}" for path in candidates)
     raise TimetableFileNotFound(
-        f"Timetable PDF '{PDF_FILENAME}' was not found. Set TIMETABLE_PDF_PATH "
-        f"or place the file in the project root.\nSearched:\n{searched}"
+        "The supplied timetable PDF was not found.\nSearched:\n" + searched
     )
 
 
@@ -601,15 +591,25 @@ def _parse_metadata(page: pdfplumber.page.Page) -> tuple[str, str | None, str | 
     return department, week_start, generated_at
 
 
-def parse_timetable_pdf(pdf_path: str | Path | None = None) -> dict[str, Any]:
-    """Parse the timetable PDF and return structured JSON-ready data.
+def parse_timetable_pdf(
+    pdf_path: str | Path | None = None,
+    *,
+    source_name: str | None = None,
+    week_start_override: str | None = None,
+) -> dict[str, Any]:
+    """Parse one timetable PDF and return structured JSON-ready data.
+
+    ``pdf_path`` is always an explicit path supplied by the caller (normally a
+    temporary upload file). ``source_name`` keeps the original upload filename
+    in the structured output, and ``week_start_override`` anchors the
+    alternating Q1/Q2 weeks when the PDF metadata is absent.
 
     Raises:
-        TimetableFileNotFound: no PDF at the configured/default location.
+        TimetableFileNotFound: no PDF at the supplied location.
         TimetableParseError: the PDF cannot be opened or parsed.
     """
     path = resolve_pdf_path(pdf_path)
-    source_file = path.name
+    source_file = (source_name or path.name).strip() or path.name
     warnings: list[str] = []
     classes: list[dict[str, Any]] = []
     department = "Département TI - ISET Radès"
@@ -639,6 +639,8 @@ def parse_timetable_pdf(pdf_path: str | Path | None = None) -> dict[str, Any]:
 
                 if page_number == 1:
                     department, week_start, generated_at = _parse_metadata(page)
+                    if week_start_override:
+                        week_start = week_start_override
 
                 vertical, horizontal = _extract_grid(page)
                 day_labels = _day_labels(page, vertical[0])
@@ -676,6 +678,9 @@ def parse_timetable_pdf(pdf_path: str | Path | None = None) -> dict[str, Any]:
             except Exception as exc:
                 warnings.append(f"page {page_number}: parse failed: {exc}")
                 logger.warning("Timetable page %s failed: %s", page_number, exc)
+
+    if week_start_override:
+        week_start = week_start_override
 
     entry_count = sum(item["entry_count"] for item in classes)
     if entry_count == 0:

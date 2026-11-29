@@ -23,3 +23,4 @@ yarn-error.log*
 
 # Uploads and local data
 backend/uploads/
+runtime/cache/

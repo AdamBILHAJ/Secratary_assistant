@@ -20,6 +20,63 @@ export type HealthResponse = {
   };
 };
 
+export type TimetableSyncCounts = {
+  classes: number;
+  rooms: number;
+  sessions: number;
+};
+
+export type SnapshotCacheStatus = {
+  status: "ready" | "missing" | "invalid";
+  path: string;
+  exists: boolean;
+  synced_at: string | null;
+  sync_version: number | null;
+  generated_at: string | null;
+  source_file: string | null;
+  counts: TimetableSyncCounts;
+};
+
+export type TimetableSyncStatus = {
+  status: "ready" | "empty";
+  week_start: string;
+  active_week: "Q1" | "Q2";
+  last_synced_at: string | null;
+  source_file: string | null;
+  counts: TimetableSyncCounts;
+  ready: boolean;
+  snapshot: SnapshotCacheStatus;
+  warnings: string[];
+};
+
+export type TimetableSyncResult = {
+  status: "success";
+  message: string;
+  source_file: string;
+  week_start: string;
+  active_week: "Q1" | "Q2";
+  sync_mode: "merge" | "replace";
+  replace_existing: boolean;
+  class_count: number;
+  room_count: number;
+  entry_count: number;
+  synced_at: string | null;
+  snapshot: SnapshotCacheStatus;
+  warnings: string[];
+  storage: {
+    collection: string;
+    source_file: string;
+    entry_count: number;
+    matched: number;
+    modified: number;
+    upserted: number;
+    deleted: number;
+    synced_at: string;
+    snapshot_path: string;
+    snapshot_synced_at: string;
+  };
+};
+
 export type BlueprintTableSummary = {
   index: number;
   header: string[];
@@ -123,6 +180,46 @@ export async function fetchBlueprints(
     throw new Error(await errorMessage(response));
   }
   return (await response.json()) as BlueprintListResponse;
+}
+
+export async function fetchTimetableSyncStatus(
+  signal?: AbortSignal,
+): Promise<TimetableSyncStatus> {
+  const response = await fetch(`${API_URL}/api/schedules/sync/status`, {
+    cache: "no-store",
+    signal,
+  });
+  if (!response.ok) {
+    throw new Error(await errorMessage(response));
+  }
+  return (await response.json()) as TimetableSyncStatus;
+}
+
+export type TimetableSyncOptions = {
+  weekStart?: string;
+  replaceExisting?: boolean;
+  signal?: AbortSignal;
+};
+
+export async function triggerTimetableSync(
+  file: File,
+  options: TimetableSyncOptions = {},
+): Promise<TimetableSyncResult> {
+  const body = new FormData();
+  body.append("file", file);
+  body.append("week_start", options.weekStart ?? "2026-09-07");
+  body.append("replace_existing", String(Boolean(options.replaceExisting)));
+  body.append("sync_mode", options.replaceExisting ? "replace" : "merge");
+
+  const response = await fetch(`${API_URL}/api/schedules/sync`, {
+    method: "POST",
+    body,
+    signal: options.signal,
+  });
+  if (!response.ok) {
+    throw new Error(await errorMessage(response));
+  }
+  return (await response.json()) as TimetableSyncResult;
 }
 
 export type ScheduleAction =

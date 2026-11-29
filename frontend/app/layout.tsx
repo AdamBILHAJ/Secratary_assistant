@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 
@@ -13,18 +13,24 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "IT Department Automation",
+  title: "Department Workspace",
   description:
-    "Operations console for the IT Department Automation App, powered by FastAPI, MongoDB Atlas, and Google Gemini.",
+    "Schedules, documents, and department requests in one quiet workspace.",
+};
+
+export const viewport: Viewport = {
+  themeColor: "#F6F8FA",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
       lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+      className={`${geistSans.variable} ${geistMono.variable} h-full bg-white antialiased`}
     >
-      <body className="min-h-full flex flex-col">{children}</body>
+      <body className="flex min-h-full flex-col bg-white text-ink">
+        {children}
+      </body>
     </html>
   );
 }
