@@ -5,9 +5,10 @@ from __future__ import annotations
 from datetime import date
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from routes.auth import get_current_user
 from services.classroom_availability import (
     DEFAULT_WEEK_START,
     calculate_active_week,
@@ -26,7 +27,7 @@ from services.schedule_store import (
     get_week_start,
 )
 
-router = APIRouter(tags=["classrooms"])
+router = APIRouter(tags=["classrooms"], dependencies=[Depends(get_current_user)])
 
 
 class ClassroomCheckRequest(BaseModel):

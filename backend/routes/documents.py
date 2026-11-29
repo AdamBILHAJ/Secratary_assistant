@@ -11,10 +11,11 @@ from typing import Any, Literal
 from urllib.parse import quote
 
 from docx import Document
-from fastapi import APIRouter, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from routes.auth import get_current_user
 from services.doc_generator import (
     BLUEPRINT_DIR,
     DOCX_MEDIA_TYPE,
@@ -32,7 +33,7 @@ from services.schedule_store import ScheduleStoreError, fetch_class_schedules
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(tags=["documents"])
+router = APIRouter(tags=["documents"], dependencies=[Depends(get_current_user)])
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 

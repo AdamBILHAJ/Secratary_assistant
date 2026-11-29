@@ -7,9 +7,10 @@ import logging
 from datetime import date
 from typing import Any, Literal
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
+from routes.auth import get_current_user
 from services.classroom_availability import DEFAULT_WEEK_START, calculate_active_week
 from services.schedule_query import (
     execute_schedule_query,
@@ -39,7 +40,7 @@ from services.timetable_upload import (
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(tags=["schedules"])
+router = APIRouter(tags=["schedules"], dependencies=[Depends(get_current_user)])
 
 
 class ScheduleAskRequest(BaseModel):

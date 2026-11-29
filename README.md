@@ -12,10 +12,13 @@ secratary_app/
 │   ├── main.py                    # App entry point, CORS, /api/health
 │   ├── database.py                # Async MongoDB Atlas client + ping
 │   ├── routes/
+│   │   ├── auth.py                # Sign in/sign up + approval links
+│   │   ├── admin.py               # Admin-only status and refresh
 │   │   ├── schedules.py           # PDF upload sync + snapshot status
 │   │   ├── classrooms.py          # Availability + AI recommendation
 │   │   └── documents.py           # Word blueprints + .docx generation
 │   ├── services/
+│   │   ├── auth_service.py        # Admin seeding, sessions, Resend approval
 │   │   ├── timetable_parser.py    # pdfplumber geometry-based parser
 │   │   ├── schedule_store.py      # Schedule upsert + JSON snapshot cache
 │   │   ├── classroom_availability.py
@@ -57,6 +60,14 @@ below (the same keys are documented in `backend/.env.example`):
 MONGODB_URI=mongodb+srv://<username>:<password>@<cluster>.mongodb.net/?retryWrites=true&w=majority&appName=it-department-automation
 MONGODB_DB=it_automation
 MONGODB_TIMEOUT_MS=5000
+
+# Admin seeding is skipped unless ADMIN_PASSWORD is explicitly non-empty.
+ADMIN_USERNAME=volk
+ADMIN_PASSWORD=choose-a-strong-password
+AUTH_SECRET=replace-with-a-long-random-string
+PUBLIC_API_URL=http://localhost:8000
+RESEND_API_KEY=re_your_resend_key
+# RESEND_FROM_EMAIL=ISET Radès IT Workspace <onboarding@resend.dev>
 
 GEMINI_API_KEY=your_gemini_api_key_here
 GEMINI_MODEL=gemini-3.8-flash
@@ -110,7 +121,7 @@ and canonical documentation use `/api/health`:
 {
   "status": "ok",
   "service": "IT Department Automation API",
-  "version": "0.4.0",
+  "version": "0.6.0",
   "timestamp": "2026-11-15T16:00:00+00:00",
   "uptime_seconds": 12.4,
   "dependencies": {
@@ -118,6 +129,31 @@ and canonical documentation use `/api/health`:
   }
 }
 ```
+
+## 1.1 Sign-in, approvals, and admin access
+
+The workspace is gated by sign-in. Set `ADMIN_PASSWORD` to seed an active
+administrator named by `ADMIN_USERNAME` (`volk` by default); without that
+explicit password, no admin is seeded. Passwords use PBKDF2 with a fresh salt,
+and sessions are HMAC-signed bearer tokens.
+
+```bash
+curl -X POST http://localhost:8000/api/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"volk","password":"your-admin-password"}'
+```
+
+`POST /api/auth/signup` always creates a `pending` `user` account. The approval
+email is sent through Resend to `belhaadam17@gmail.com` with single-use
+approve/reject links. Only the SHA-256 hash of the approval token is stored,
+and the token expires after `APPROVAL_TOKEN_TTL_SECONDS` (48 hours by default).
+Pending and rejected accounts receive `403` when they try to sign in.
+
+All workspace routes (`/api/schedules`, `/api/classrooms`, `/api/documents`)
+require `Authorization: Bearer <token>`. `/api/admin/...` additionally requires
+`role == "admin"`; unauthenticated requests get `401`, while non-admins get
+`403`. The Admin tab and its status/refresh controls are only rendered for an
+active admin account.
 
 ## 2. Timetable parsing and classroom availability
 

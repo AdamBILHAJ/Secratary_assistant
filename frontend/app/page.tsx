@@ -8,12 +8,24 @@ import {
   type ReactNode,
 } from "react";
 
-import { API_URL, type HealthResponse } from "@/lib/api";
+import {
+  API_URL,
+  AUTH_EXPIRED_EVENT,
+  clearAuthSession,
+  fetchCurrentUser,
+  getAuthToken,
+  signOut,
+  type AuthSession,
+  type AuthUser,
+  type HealthResponse,
+} from "@/lib/api";
 
+import AdminPanel from "./admin-panel";
+import AuthGate from "./auth-gate";
 import ScheduleAssistant from "./schedule-assistant";
 import SyncAssistant from "./sync-assistant";
 import WordAssistant from "./word-assistant";
-import { Badge, Card, Spinner, cn, focusRing } from "./ui";
+import { Spinner, cn, focusRing } from "./ui";
 
 type WorkspaceView = "schedule" | "documents" | "sync" | "admin";
 
@@ -24,7 +36,7 @@ type ViewDefinition = {
   description: string;
 };
 
-const VIEWS: ViewDefinition[] = [
+const BASE_VIEWS: ViewDefinition[] = [
   {
     id: "schedule",
     label: "Schedules",
@@ -46,13 +58,15 @@ const VIEWS: ViewDefinition[] = [
     description:
       "Upload a timetable PDF, review MongoDB and JSON cache status, and sync classes, rooms, and sessions.",
   },
-  {
-    id: "admin",
-    label: "Admin",
-    title: "Admin",
-    description: "Manage templates, rooms, and workspace settings.",
-  },
 ];
+
+const ADMIN_VIEW: ViewDefinition = {
+  id: "admin",
+  label: "Admin",
+  title: "Admin",
+  description:
+    "Review service health, refresh the schedule cache, and lock the workspace.",
+};
 
 type ServiceState = "checking" | "online" | "degraded" | "offline";
 
@@ -249,25 +263,27 @@ function PageHeading({
   );
 }
 
-function ComingSoon({
-  title,
-  description,
-}: {
-  title: string;
-  description: string;
-}) {
+function AuthLoading() {
   return (
-    <Card className="border-dashed bg-panel-muted/40">
-      <div className="max-w-xl">
-        <Badge tone="neutral">Planned</Badge>
-        <h2 className="mt-3 text-base font-semibold text-ink">{title}</h2>
-        <p className="mt-2 text-sm leading-6 text-ink-muted">{description}</p>
-        <p className="mt-4 text-sm text-ink-subtle">
-          This area is reserved for the next release. Schedules and documents
-          remain available in their tabs.
-        </p>
-      </div>
-    </Card>
+    <div className="flex min-h-dvh flex-col bg-canvas">
+      <header className="border-b border-chrome-border bg-chrome">
+        <div className="mx-auto w-full max-w-6xl px-4 py-4 sm:px-6">
+          <p className="text-sm font-semibold tracking-tight text-ink">
+            Department Workspace
+          </p>
+        </div>
+      </header>
+      <main className="mx-auto flex w-full max-w-6xl flex-1 items-center justify-center px-4 sm:px-6">
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex items-center gap-3 rounded-2xl border border-hairline bg-panel px-5 py-4 text-sm text-ink-muted shadow-sm"
+        >
+          <Spinner />
+          Checking your session…
+        </div>
+      </main>
+    </div>
   );
 }
 
@@ -296,14 +312,70 @@ function WorkspacePanel({
 
 export default function Home() {
   const [view, setView] = useState<WorkspaceView>("schedule");
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const { health, error, loading, checkedAt, refresh } = useServiceHealth();
 
-  const activeView = VIEWS.find((item) => item.id === view) ?? VIEWS[0];
+  const views = [
+    ...BASE_VIEWS,
+    ...(user?.role === "admin" ? [ADMIN_VIEW] : []),
+  ];
+  const effectiveView =
+    user?.role !== "admin" && view === "admin" ? "schedule" : view;
+  const activeView = views.find((item) => item.id === effectiveView) ?? BASE_VIEWS[0];
 
   useEffect(() => {
     document.title = `${activeView.title} · Department Workspace`;
   }, [activeView.title]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const controller = new AbortController();
+
+    const restoreSession = async () => {
+      if (!getAuthToken()) {
+        await Promise.resolve();
+        if (!cancelled) setAuthChecking(false);
+        return;
+      }
+
+      try {
+        const restored = await fetchCurrentUser(controller.signal);
+        if (!cancelled) setUser(restored);
+      } catch {
+        if (!cancelled && !controller.signal.aborted) {
+          clearAuthSession();
+          setUser(null);
+        }
+      } finally {
+        if (!cancelled && !controller.signal.aborted) setAuthChecking(false);
+      }
+    };
+
+    void restoreSession();
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    const handleExpired = () => setUser(null);
+    window.addEventListener(AUTH_EXPIRED_EVENT, handleExpired);
+    return () => window.removeEventListener(AUTH_EXPIRED_EVENT, handleExpired);
+  }, []);
+
+  const handleAuthenticated = (session: AuthSession) => {
+    setUser(session.user);
+    setView("schedule");
+  };
+
+  const handleSignOut = () => {
+    signOut();
+    setUser(null);
+    setView("schedule");
+  };
 
   const handleTabKeyDown = (
     event: KeyboardEvent<HTMLButtonElement>,
@@ -312,21 +384,24 @@ export default function Home() {
     let nextIndex: number | null = null;
 
     if (event.key === "ArrowRight") {
-      nextIndex = (index + 1) % VIEWS.length;
+      nextIndex = (index + 1) % views.length;
     } else if (event.key === "ArrowLeft") {
-      nextIndex = (index - 1 + VIEWS.length) % VIEWS.length;
+      nextIndex = (index - 1 + views.length) % views.length;
     } else if (event.key === "Home") {
       nextIndex = 0;
     } else if (event.key === "End") {
-      nextIndex = VIEWS.length - 1;
+      nextIndex = views.length - 1;
     }
 
     if (nextIndex === null) return;
 
     event.preventDefault();
-    setView(VIEWS[nextIndex].id);
+    setView(views[nextIndex].id);
     tabRefs.current[nextIndex]?.focus();
   };
+
+  if (authChecking) return <AuthLoading />;
+  if (!user) return <AuthGate onAuthenticated={handleAuthenticated} />;
 
   return (
     <div className="flex min-h-dvh flex-col bg-canvas">
@@ -363,6 +438,27 @@ export default function Home() {
               Schedules, documents, and requests
             </p>
           </div>
+          <div className="ml-auto flex items-center gap-2">
+            <div className="hidden text-right sm:block">
+              <p className="max-w-40 truncate text-xs font-medium text-ink">
+                {user.full_name || user.username}
+              </p>
+              <p className="text-[11px] text-ink-subtle">
+                {user.role === "admin" ? "Administrator" : "Member"}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className={cn(
+                "inline-flex min-h-9 items-center rounded-lg border border-hairline bg-canvas px-3 text-xs font-medium text-ink",
+                "transition-colors hover:bg-panel-muted",
+                focusRing,
+              )}
+            >
+              Sign out
+            </button>
+          </div>
         </div>
 
         <nav aria-label="Workspace sections" className="bg-chrome">
@@ -371,8 +467,8 @@ export default function Home() {
             aria-label="Workspace sections"
             className="mx-auto flex w-full max-w-6xl gap-1 overflow-x-auto px-4 sm:px-6"
           >
-            {VIEWS.map((item, index) => {
-              const active = item.id === view;
+            {views.map((item, index) => {
+              const active = item.id === effectiveView;
               return (
                 <button
                   key={item.id}
@@ -406,54 +502,53 @@ export default function Home() {
       <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6 lg:py-10">
         <WorkspacePanel
           id="panel-schedule"
-          active={view === "schedule"}
+          active={effectiveView === "schedule"}
           labelledBy="tab-schedule"
         >
           <PageHeading
-            title={VIEWS[0].title}
-            description={VIEWS[0].description}
+            title={BASE_VIEWS[0].title}
+            description={BASE_VIEWS[0].description}
           />
           <ScheduleAssistant />
         </WorkspacePanel>
 
         <WorkspacePanel
           id="panel-documents"
-          active={view === "documents"}
+          active={effectiveView === "documents"}
           labelledBy="tab-documents"
         >
           <PageHeading
-            title={VIEWS[1].title}
-            description={VIEWS[1].description}
+            title={BASE_VIEWS[1].title}
+            description={BASE_VIEWS[1].description}
           />
           <WordAssistant />
         </WorkspacePanel>
 
         <WorkspacePanel
           id="panel-sync"
-          active={view === "sync"}
+          active={effectiveView === "sync"}
           labelledBy="tab-sync"
         >
           <PageHeading
-            title={VIEWS[2].title}
-            description={VIEWS[2].description}
+            title={BASE_VIEWS[2].title}
+            description={BASE_VIEWS[2].description}
           />
           <SyncAssistant />
         </WorkspacePanel>
 
-        <WorkspacePanel
-          id="panel-admin"
-          active={view === "admin"}
-          labelledBy="tab-admin"
-        >
-          <PageHeading
-            title={VIEWS[3].title}
-            description={VIEWS[3].description}
-          />
-          <ComingSoon
-            title="Admin is being prepared"
-            description="A quiet place for templates, rooms, and workspace settings."
-          />
-        </WorkspacePanel>
+        {user.role === "admin" ? (
+          <WorkspacePanel
+            id="panel-admin"
+            active={effectiveView === "admin"}
+            labelledBy="tab-admin"
+          >
+            <PageHeading
+              title={ADMIN_VIEW.title}
+              description={ADMIN_VIEW.description}
+            />
+            <AdminPanel onSignOut={handleSignOut} />
+          </WorkspacePanel>
+        ) : null}
       </main>
 
       <footer className="border-t border-chrome-border bg-chrome">

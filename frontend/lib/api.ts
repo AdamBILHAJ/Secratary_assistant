@@ -2,6 +2,75 @@ export const API_URL = (
   process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"
 ).replace(/\/$/, "");
 
+export const AUTH_TOKEN_KEY = "it-workspace-session-token";
+export const AUTH_USER_KEY = "it-workspace-session-user";
+export const AUTH_EXPIRED_EVENT = "it-workspace:auth-expired";
+
+export type AuthRole = "admin" | "user";
+export type AuthStatus = "active" | "pending" | "rejected";
+
+export type AuthUser = {
+  id: string;
+  username: string;
+  email: string | null;
+  full_name: string;
+  role: AuthRole;
+  status: AuthStatus;
+  created_at?: string | null;
+};
+
+export type AuthSession = {
+  token: string;
+  token_type: string;
+  expires_in: number;
+  user: AuthUser;
+};
+
+export type SignupResponse = {
+  user: AuthUser;
+  email: {
+    sent: boolean;
+    id?: string | null;
+    error?: string | null;
+    to?: string[];
+  };
+  approval_expires_at: string;
+};
+
+export type LoginInput = {
+  identifier: string;
+  password: string;
+};
+
+export type SignupInput = {
+  full_name: string;
+  username: string;
+  email: string;
+  password: string;
+};
+
+export type AdminOverview = {
+  service: {
+    name: string;
+    version: string;
+    status: "ok" | "degraded";
+  };
+  mongodb: {
+    status: "connected" | "disconnected";
+    database: string;
+    latency_ms: number;
+    error?: string;
+  };
+  snapshot: SnapshotCacheStatus;
+  gemini: {
+    configured: boolean;
+    model: string | null;
+  };
+  pending_signups: number | null;
+  refreshed_at: string;
+  refresh_note: string | null;
+};
+
 export type MongoHealth = {
   status: "connected" | "disconnected";
   database: string;
@@ -145,6 +214,47 @@ async function errorMessage(response: Response): Promise<string> {
   }
 }
 
+function hasBrowserStorage(): boolean {
+  return typeof window !== "undefined" && typeof window.localStorage !== "undefined";
+}
+
+export function getAuthToken(): string | null {
+  if (!hasBrowserStorage()) return null;
+  return window.localStorage.getItem(AUTH_TOKEN_KEY);
+}
+
+export function saveAuthSession(session: AuthSession): void {
+  if (!hasBrowserStorage()) return;
+  window.localStorage.setItem(AUTH_TOKEN_KEY, session.token);
+  window.localStorage.setItem(AUTH_USER_KEY, JSON.stringify(session.user));
+}
+
+export function clearAuthSession(): void {
+  if (!hasBrowserStorage()) return;
+  window.localStorage.removeItem(AUTH_TOKEN_KEY);
+  window.localStorage.removeItem(AUTH_USER_KEY);
+}
+
+async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers);
+  const token = getAuthToken();
+  if (token && !headers.has("Authorization")) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+
+  const response = await fetch(`${API_URL}${path}`, {
+    ...init,
+    headers,
+    cache: init.cache ?? "no-store",
+  });
+
+  if (response.status === 401 && hasBrowserStorage()) {
+    clearAuthSession();
+    window.dispatchEvent(new Event(AUTH_EXPIRED_EVENT));
+  }
+  return response;
+}
+
 function decodeHeader(value: string | null): string {
   if (!value) return "";
   try {
@@ -172,10 +282,7 @@ function filenameFromDisposition(
 export async function fetchBlueprints(
   signal?: AbortSignal,
 ): Promise<BlueprintListResponse> {
-  const response = await fetch(`${API_URL}/api/documents/blueprints`, {
-    cache: "no-store",
-    signal,
-  });
+  const response = await apiFetch("/api/documents/blueprints", { signal });
   if (!response.ok) {
     throw new Error(await errorMessage(response));
   }
@@ -185,10 +292,7 @@ export async function fetchBlueprints(
 export async function fetchTimetableSyncStatus(
   signal?: AbortSignal,
 ): Promise<TimetableSyncStatus> {
-  const response = await fetch(`${API_URL}/api/schedules/sync/status`, {
-    cache: "no-store",
-    signal,
-  });
+  const response = await apiFetch("/api/schedules/sync/status", { signal });
   if (!response.ok) {
     throw new Error(await errorMessage(response));
   }
@@ -211,7 +315,7 @@ export async function triggerTimetableSync(
   body.append("replace_existing", String(Boolean(options.replaceExisting)));
   body.append("sync_mode", options.replaceExisting ? "replace" : "merge");
 
-  const response = await fetch(`${API_URL}/api/schedules/sync`, {
+  const response = await apiFetch("/api/schedules/sync", {
     method: "POST",
     body,
     signal: options.signal,
@@ -279,11 +383,10 @@ export async function askSchedule(
   prompt: string,
   signal?: AbortSignal,
 ): Promise<ScheduleAskResponse> {
-  const response = await fetch(`${API_URL}/api/schedules/ask`, {
+  const response = await apiFetch("/api/schedules/ask", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ prompt }),
-    cache: "no-store",
     signal,
   });
   if (!response.ok) {
@@ -296,7 +399,7 @@ export async function generateWordDocument(
   input: GenerateWordInput,
   signal?: AbortSignal,
 ): Promise<GeneratedWordDocument> {
-  const response = await fetch(`${API_URL}/api/documents/generate`, {
+  const response = await apiFetch("/api/documents/generate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -321,4 +424,66 @@ export async function generateWordDocument(
     summary: decodeHeader(response.headers.get("X-Doc-Summary")),
     explanation: decodeHeader(response.headers.get("X-Doc-Explanation")),
   };
+}
+
+export async function signUp(input: SignupInput): Promise<SignupResponse> {
+  const response = await fetch(`${API_URL}/api/auth/signup`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+    cache: "no-store",
+  });
+  if (!response.ok) {
+    throw new Error(await errorMessage(response));
+  }
+  return (await response.json()) as SignupResponse;
+}
+
+export async function signIn(input: LoginInput): Promise<AuthSession> {
+  const identity = input.identifier.trim();
+  const body = identity.includes("@")
+    ? { email: identity, password: input.password }
+    : { username: identity, password: input.password };
+
+  const response = await fetch(`${API_URL}/api/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    cache: "no-store",
+  });
+  if (!response.ok) {
+    throw new Error(await errorMessage(response));
+  }
+
+  const session = (await response.json()) as AuthSession;
+  saveAuthSession(session);
+  return session;
+}
+
+export async function fetchCurrentUser(signal?: AbortSignal): Promise<AuthUser> {
+  const response = await apiFetch("/api/auth/me", { signal });
+  if (!response.ok) {
+    throw new Error(await errorMessage(response));
+  }
+  return (await response.json()) as AuthUser;
+}
+
+export function signOut(): void {
+  clearAuthSession();
+}
+
+export async function fetchAdminOverview(signal?: AbortSignal): Promise<AdminOverview> {
+  const response = await apiFetch("/api/admin/overview", { signal });
+  if (!response.ok) {
+    throw new Error(await errorMessage(response));
+  }
+  return (await response.json()) as AdminOverview;
+}
+
+export async function refreshAdminSnapshot(): Promise<AdminOverview> {
+  const response = await apiFetch("/api/admin/refresh", { method: "POST" });
+  if (!response.ok) {
+    throw new Error(await errorMessage(response));
+  }
+  return (await response.json()) as AdminOverview;
 }

@@ -28,6 +28,7 @@ if str(BACKEND_DIR) not in sys.path:
 
 import routes.schedules as schedules_route  # noqa: E402
 import services.schedule_query as schedule_query  # noqa: E402
+from auth_support import apply_test_auth  # noqa: E402
 import services.schedule_store as schedule_store  # noqa: E402
 from main import app  # noqa: E402
 from services.classroom_availability import DEFAULT_WEEK_START  # noqa: E402
@@ -222,6 +223,7 @@ class FakeCollection:
 class TimetableUploadSnapshotTests(unittest.TestCase):
     def setUp(self) -> None:
         self.client = TestClient(app)
+        apply_test_auth(self, app)
         self._root = Path(tempfile.mkdtemp(prefix="timetable-upload-"))
         self._snapshot_path = self._root / "schedule_snapshot.json"
         environment = patch.dict(
