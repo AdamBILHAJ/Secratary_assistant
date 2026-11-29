@@ -12,12 +12,12 @@ secratary_app/
 │   ├── main.py                    # App entry point, CORS, /api/health
 │   ├── database.py                # Async MongoDB Atlas client + ping
 │   ├── routes/
-│   │   ├── schedules.py           # PDF debug-parse + MongoDB sync
+│   │   ├── schedules.py           # PDF upload sync + snapshot status
 │   │   ├── classrooms.py          # Availability + AI recommendation
 │   │   └── documents.py           # Word blueprints + .docx generation
 │   ├── services/
 │   │   ├── timetable_parser.py    # pdfplumber geometry-based parser
-│   │   ├── schedule_store.py      # Idempotent schedules collection upsert
+│   │   ├── schedule_store.py      # Schedule upsert + JSON snapshot cache
 │   │   ├── classroom_availability.py
 │   │   ├── doc_generator.py       # python-docx blueprint editing/building
 │   │   └── gemini_service.py      # Gemini calls + local fallbacks
@@ -27,7 +27,7 @@ secratary_app/
 │   └── .env                       # local only, git-ignored
 ├── frontend/                      # Next.js (App Router, TypeScript, Tailwind)
 │   └── .env.local                 # NEXT_PUBLIC_API_URL
-├── Emploi_du_temps_Classes_Sem2.pdf
+├── runtime/cache/                 # Gitignored local JSON snapshot
 └── README.md
 ```
 
@@ -62,9 +62,12 @@ GEMINI_API_KEY=your_gemini_api_key_here
 GEMINI_MODEL=gemini-3.8-flash
 GEMINI_TIMEOUT_SECONDS=20
 
-# Relative paths are resolved from the project root, backend/ and cwd.
-TIMETABLE_PDF_PATH=Emploi_du_temps_Classes_Sem2.pdf
-AUTO_SYNC_SCHEDULES=false
+# Upload PDFs through POST /api/schedules/sync; no PDF is bundled with the app.
+# Optional local path for CLI parsing only.
+# TIMETABLE_PDF_PATH=/path/to/timetable.pdf
+# Gitignored MongoDB-to-JSON snapshot used by schedule queries.
+# SCHEDULE_SNAPSHOT_PATH=/path/to/runtime/cache/schedule_snapshot.json
+AUTO_REFRESH_SCHEDULE_SNAPSHOT=false
 
 # Optional: used by the capacity_needed check.
 ROOM_CAPACITIES_JSON={"I6": 30, "I5": 40, "C9": 20, "TI1": 25}
@@ -118,57 +121,21 @@ and canonical documentation use `/api/health`:
 
 ## 2. Timetable parsing and classroom availability
 
-### 2.1 Inspect the parsed PDF (no MongoDB needed)
+### 2.1 Upload a timetable PDF
+
+PDFs are supplied by the user; the repository does not bundle one. The sync
+endpoint validates the extension, content type, and `%PDF-` header, writes the
+bytes to a temporary file, parses it, and removes the temp file when finished:
 
 ```bash
-curl http://localhost:8000/api/schedules/debug-parse
+curl -X POST http://localhost:8000/api/schedules/sync \
+  -F "file=@/path/to/Emploi_du_temps_Classes_Sem2.pdf;type=application/pdf" \
+  -F "week_start=2026-09-07" \
+  -F "replace_existing=false"
 ```
 
-`GET /api/schedules/debug-parse` parses
-`Emploi_du_temps_Classes_Sem2.pdf` on the fly and returns the raw structured
-shape:
-
-```json
-{
-  "status": "parsed",
-  "source_file": "Emploi_du_temps_Classes_Sem2.pdf",
-  "page_count": 15,
-  "class_count": 15,
-  "entry_count": 265,
-  "week_start": "2026-09-07",
-  "department": "Département TI - ISET Radès",
-  "warnings": [],
-  "classes": [
-    {
-      "name": "L1-TI-1",
-      "page": 1,
-      "entry_count": 19,
-      "entries": [
-        {
-          "entry_key": "02afe5c2…",
-          "class_name": "L1-TI-1",
-          "day": "lundi",
-          "time_slot": "08:30-10:00",
-          "start_time": "08:30",
-          "end_time": "10:00",
-          "slots": ["08:30-10:00"],
-          "subject": "Algorithmique et résolut de Pb",
-          "teacher": "ELOUEDI",
-          "room": "I1",
-          "week": null,
-          "group": null,
-          "page": 1,
-          "week_start": "2026-09-07",
-          "source_file": "Emploi_du_temps_Classes_Sem2.pdf"
-        }
-      ]
-    }
-  ]
-}
-```
-
-The current PDF produces **15 classes and 265 course entries**. Counts may
-change if the PDF is replaced.
+Use `replace_existing=true` (or `sync_mode=replace`) when the uploaded PDF is
+the complete timetable. Counts depend on the uploaded file.
 
 **Schedule schema**
 
@@ -194,18 +161,23 @@ For example, the lab entry `L1-TI-1` on `lundi 13:30-16:45` parses as:
 
 ### 2.2 Store / upsert the schedules in MongoDB
 
-```bash
-curl -X POST http://localhost:8000/api/schedules/sync
-```
-
-The endpoint parses the PDF and writes one document per course entry to the
-`schedules` collection. It is idempotent:
+The same upload call writes one document per course entry to the `schedules`
+collection and atomically refreshes the gitignored JSON snapshot at
+`runtime/cache/schedule_snapshot.json`. It is idempotent:
 
 - entries are keyed by a deterministic `entry_key` and replaced on every sync;
 - rows belonging to the same `source_file` that are no longer in the PDF are
-  deleted;
+  deleted (or all rows are deleted in `replace` mode);
 - indexes are created on `entry_key` (unique), `day + slots + week`, `room`,
-  and `class_name + day`.
+  and `class_name + day`;
+- schedule answers and catalog lookups read the local JSON snapshot first and
+  rebuild it from MongoDB when it is missing or invalid.
+
+The exported snapshot is available as JSON:
+
+```bash
+curl http://localhost:8000/api/schedules/snapshot
+```
 
 Check the collection without loading the full payload:
 
@@ -216,8 +188,9 @@ curl http://localhost:8000/api/schedules/status
 The status payload also includes the stored `week_start` used for the active
 Q1/Q2 calculation, plus the distinct room codes currently in the collection.
 
-Set `AUTO_SYNC_SCHEDULES=true` to run the same parse + upsert during FastAPI
-startup. Startup failures are logged and do not prevent the API from booting.
+Set `AUTO_REFRESH_SCHEDULE_SNAPSHOT=true` to rebuild the local JSON snapshot
+from MongoDB during FastAPI startup. Startup failures are logged and do not
+prevent the API from booting.
 
 ### 2.3 Check classroom availability
 

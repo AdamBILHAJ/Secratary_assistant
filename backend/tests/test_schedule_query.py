@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
+import shutil
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,6 +27,7 @@ if str(BACKEND_DIR) not in sys.path:
 import routes.schedules as schedules_route  # noqa: E402
 import services.gemini_service as gemini_service  # noqa: E402
 import services.schedule_query as schedule_query  # noqa: E402
+import services.schedule_store as schedule_store  # noqa: E402
 from main import app  # noqa: E402
 from services.gemini_service import ScheduleQueryDecision  # noqa: E402
 
@@ -42,6 +46,128 @@ SAMPLE_SESSION = {
     "group": "G2",
 }
 
+# Stored with deliberately varied class/subject field names and spellings.
+QUERY_SESSIONS = [
+    {
+        "entry_key": "rsi-bd-1",
+        "class_name": "L2-RSI",
+        "subject": "Base de Données",
+        "teacher": "Martin",
+        "day": "lundi",
+        "time_slot": "10:15-11:45",
+        "start_time": "10:15",
+        "end_time": "11:45",
+        "room": "C9",
+    },
+    {
+        "entry_key": "rsi-bd-2",
+        "class_name": "L2-RSI-2",
+        "module": "BD",
+        "teacher": "Bernard",
+        "day": "mardi",
+        "time_slot": "08:30-10:00",
+        "start_time": "08:30",
+        "end_time": "10:00",
+        "room": "C8",
+    },
+    {
+        "entry_key": "l1-reseaux",
+        "class_name": "L1-TI-1",
+        "subject": "Réseaux",
+        "teacher": "Dupont",
+        "day": "lundi",
+        "time_slot": "10:15-11:45",
+        "start_time": "10:15",
+        "end_time": "11:45",
+        "room": "C9",
+    },
+    {
+        "entry_key": "m1-bd",
+        "class_name": "M1-SIR",
+        "subject": "Base de Données",
+        "teacher": "Curie",
+        "day": "mercredi",
+        "time_slot": "13:30-15:00",
+        "start_time": "13:30",
+        "end_time": "15:00",
+        "room": "I2",
+    },
+]
+
+
+def _matches_schedule_query(document: dict, query: dict) -> bool:
+    """Small evaluator for the subset of MongoDB operators the store emits."""
+    if not query:
+        return True
+    if "$and" in query:
+        return all(_matches_schedule_query(document, item) for item in query["$and"])
+    if "$or" in query:
+        return any(_matches_schedule_query(document, item) for item in query["$or"])
+
+    for field, condition in query.items():
+        value = document.get(field)
+        if isinstance(condition, dict):
+            if "$regex" in condition:
+                flags = re.IGNORECASE if "i" in str(condition.get("$options", "")) else 0
+                if not re.search(condition["$regex"], str(value or ""), flags):
+                    return False
+            elif "$in" in condition:
+                candidates = value if isinstance(value, list) else [value]
+                if not any(candidate in condition["$in"] for candidate in candidates):
+                    return False
+            elif "$exists" in condition:
+                if (field in document) != bool(condition["$exists"]):
+                    return False
+            elif "$ne" in condition:
+                if value == condition["$ne"]:
+                    return False
+            elif value != condition:
+                return False
+        elif value != condition:
+            return False
+    return True
+
+
+class _FakeScheduleCursor:
+    def __init__(self, documents):
+        self._documents = list(documents)
+
+    def sort(self, field: str, direction: int):
+        self._documents.sort(
+            key=lambda item: str(item.get(field) or ""), reverse=direction < 0
+        )
+        return self
+
+    def limit(self, limit: int):
+        self._documents = self._documents[:limit]
+        return self
+
+    async def to_list(self, length=None):  # noqa: ANN001
+        return [dict(document) for document in self._documents]
+
+
+class _FakeScheduleCollection:
+    def __init__(self, documents):
+        self.documents = list(documents)
+
+    def find(self, query, projection=None):  # noqa: ANN001
+        return _FakeScheduleCursor(
+            [
+                document
+                for document in self.documents
+                if _matches_schedule_query(document, query)
+            ]
+        )
+
+    async def distinct(self, field: str):
+        return sorted(
+            {
+                document[field]
+                for document in self.documents
+                if document.get(field) is not None
+            }
+        )
+
 
 def _with_gemini_decision(decision: ScheduleQueryDecision, coroutine_factory):
     """Run a coroutine with a stubbed Gemini client returning ``decision``."""
@@ -57,11 +183,17 @@ def _with_gemini_decision(decision: ScheduleQueryDecision, coroutine_factory):
         def __init__(self, *args, **kwargs):  # noqa: ANN002, ANN003
             self.aio = SimpleNamespace(models=Models())
 
+    async def fake_vocabulary(*args, **kwargs):  # noqa: ANN002, ANN003
+        return {}
+
     original_client = gemini_service.genai.Client
     gemini_service.genai.Client = FakeClient
     os.environ["GEMINI_API_KEY"] = "test-key"
     try:
-        return asyncio.run(coroutine_factory())
+        with patch.object(
+            schedule_query, "fetch_schedule_vocabulary", fake_vocabulary
+        ):
+            return asyncio.run(coroutine_factory())
     finally:
         gemini_service.genai.Client = original_client
         os.environ.pop("GEMINI_API_KEY", None)
@@ -71,6 +203,14 @@ class ScheduleQueryTests(unittest.TestCase):
     def setUp(self) -> None:
         self.client = TestClient(app)
         self._old_api_key = os.environ.pop("GEMINI_API_KEY", None)
+        self._snapshot_dir = Path(tempfile.mkdtemp(prefix="schedule-query-"))
+        snapshot_env = patch.dict(
+            os.environ,
+            {"SCHEDULE_SNAPSHOT_PATH": str(self._snapshot_dir / "snapshot.json")},
+        )
+        snapshot_env.start()
+        self.addCleanup(snapshot_env.stop)
+        self.addCleanup(shutil.rmtree, self._snapshot_dir, ignore_errors=True)
 
     def tearDown(self) -> None:
         if self._old_api_key is not None:
@@ -282,6 +422,211 @@ class ScheduleQueryTests(unittest.TestCase):
         self.assertEqual(body["matching_sessions"][0]["subject"], "Réseaux")
         self.assertEqual(body["source"], "fallback")
         self.assertEqual(body["routing_error"], "test")
+
+    def test_10_normalization_and_alias_expansion(self) -> None:
+        self.assertEqual(schedule_store.normalize_compare("L2 RSI 2"), "l2 rsi 2")
+        self.assertEqual(schedule_store.normalize_compare("L2-RSI-2"), "l2 rsi 2")
+        self.assertEqual(schedule_store.normalize_compare("l2_rsi_2"), "l2 rsi 2")
+        self.assertEqual(
+            schedule_store.normalize_compare("Base de Données"), "base de donnees"
+        )
+
+        database_variants = schedule_store.expand_aliases("BD")
+        self.assertIn("bd", database_variants)
+        self.assertIn("base de donnees", database_variants)
+        self.assertIn("sgbd", database_variants)
+
+        class_pattern = schedule_store.normalized_value_regex(
+            "L2 RSI 2", anchored=True
+        )
+        for stored in (
+            "L2-RSI",
+            "L2-RSI-2",
+            "L2 RSI 2",
+            "l2_rsi_2",
+            "L2RSI2",
+        ):
+            self.assertIsNotNone(
+                re.search(class_pattern, stored, re.IGNORECASE), stored
+            )
+
+        subject_pattern = schedule_store.normalized_value_regex(
+            "BD", anchored=False
+        )
+        for stored in (
+            "Base de Données",
+            "base-de-donnees",
+            "Base_de_Donnees",
+            "BD",
+            "BDD",
+            "SGBD",
+            "Database",
+        ):
+            self.assertIsNotNone(
+                re.search(subject_pattern, stored, re.IGNORECASE), stored
+            )
+        self.assertIsNone(re.search(subject_pattern, "Abdel", re.IGNORECASE))
+
+    def test_11_fallback_extracts_spaced_class_and_subject_alias(self) -> None:
+        decision = schedule_query._fallback_schedule_decision(
+            "who teaches L2 RSI 2 the subject BD"
+        )
+        self.assertEqual(decision.action, "query_schedule")
+        self.assertEqual(decision.class_name, "L2 RSI 2")
+        self.assertEqual(decision.subject, "BD")
+        self.assertIsNone(decision.teacher)
+
+        decision = schedule_query._fallback_schedule_decision(
+            "who teaches L2-RSI-2 the subject Base de Données"
+        )
+        self.assertEqual(decision.class_name, "L2-RSI-2")
+        self.assertEqual(decision.subject, "Base de Données")
+
+        decision = schedule_query._fallback_schedule_decision(
+            "who teaches RSI in database"
+        )
+        self.assertIn("rsi", schedule_store.normalize_compare(decision.class_name))
+        self.assertEqual(decision.subject, "BD")
+
+    def test_12_query_matches_spaced_class_and_alias_subject(self) -> None:
+        async def run():
+            with patch.object(
+                schedule_store,
+                "get_collection",
+                lambda name: _FakeScheduleCollection(QUERY_SESSIONS),
+            ):
+                return await schedule_store.query_schedule_entries(
+                    class_name="L2 RSI 2",
+                    subject="BD",
+                    return_meta=True,
+                )
+
+        result = asyncio.run(run())
+        self.assertEqual(
+            {document["entry_key"] for document in result["entries"]},
+            {"rsi-bd-1", "rsi-bd-2"},
+        )
+        self.assertFalse(result["relaxed"])
+
+    def test_13_zero_result_uses_controlled_secondary_lookup(self) -> None:
+        async def run(class_name: str, subject: str):
+            with patch.object(
+                schedule_store,
+                "get_collection",
+                lambda name: _FakeScheduleCollection(QUERY_SESSIONS),
+            ):
+                return await schedule_store.query_schedule_entries(
+                    class_name=class_name,
+                    subject=subject,
+                    return_meta=True,
+                )
+
+        subject_fallback = asyncio.run(run("M1 SIR 9", "BD"))
+        self.assertEqual(
+            {document["entry_key"] for document in subject_fallback["entries"]},
+            {"rsi-bd-1", "rsi-bd-2", "m1-bd"},
+        )
+        self.assertTrue(subject_fallback["relaxed"])
+        self.assertEqual(subject_fallback["relaxed_fields"], ["subject"])
+        self.assertIn("combined filters", subject_fallback["relaxed_reason"])
+
+        class_fallback = asyncio.run(run("L2 RSI 2", "Cybersécurité"))
+        self.assertEqual(
+            {document["entry_key"] for document in class_fallback["entries"]},
+            {"rsi-bd-1", "rsi-bd-2"},
+        )
+        self.assertTrue(class_fallback["relaxed"])
+        self.assertEqual(class_fallback["relaxed_fields"], ["class_name"])
+
+    def test_14_execute_answers_spaced_class_and_alias_subject(self) -> None:
+        prompt = "who teaches L2 RSI 2 the subject BD"
+        decision = schedule_query._fallback_schedule_decision(prompt)
+
+        async def run():
+            with patch.object(
+                schedule_store,
+                "get_collection",
+                lambda name: _FakeScheduleCollection(QUERY_SESSIONS),
+            ):
+                return await schedule_query.execute_schedule_query(
+                    decision, prompt, vocabulary={}
+                )
+
+        result = asyncio.run(run())
+        self.assertEqual(result["filters"]["class_name"], "L2 RSI 2")
+        self.assertEqual(result["filters"]["subject"], "BD")
+        self.assertEqual(
+            {document["entry_key"] for document in result["matching_sessions"]},
+            {"rsi-bd-1", "rsi-bd-2"},
+        )
+        self.assertIn("2 matching schedule entries", result["answer"])
+        self.assertFalse(result["relaxed"])
+
+    def test_15_execute_notes_broader_matching_on_zero_result(self) -> None:
+        prompt = "who teaches M1 SIR 9 the subject BD"
+        decision = {
+            "action": "query_schedule",
+            "class_name": "M1 SIR 9",
+            "subject": "BD",
+            "confidence": 0.9,
+        }
+
+        async def run():
+            with patch.object(
+                schedule_store,
+                "get_collection",
+                lambda name: _FakeScheduleCollection(QUERY_SESSIONS),
+            ):
+                return await schedule_query.execute_schedule_query(
+                    decision, prompt, vocabulary={}
+                )
+
+        result = asyncio.run(run())
+        self.assertTrue(result["relaxed"])
+        self.assertEqual(result["relaxed_fields"], ["subject"])
+        self.assertIn("broader matching", result["answer"].lower())
+        self.assertIn(
+            "m1-bd",
+            {document["entry_key"] for document in result["matching_sessions"]},
+        )
+
+    def test_16_routing_prompt_includes_known_values(self) -> None:
+        prompt = schedule_query._build_schedule_prompt(
+            "who teaches L2 RSI 2 the subject BD",
+            ["C9"],
+            {"class_name": ["L2-RSI-2"], "subject": ["Base de Données"]},
+        )
+        self.assertIn("known_schedule_values", prompt)
+        self.assertIn("L2-RSI-2", prompt)
+        self.assertIn("Base de Données", prompt)
+        self.assertIn("BDD", prompt)
+
+    def test_17_route_fallback_uses_vocabulary_canonical_values(self) -> None:
+        result = asyncio.run(
+            schedule_query.route_schedule_query(
+                "who teaches L2 RSI 2 the subject BD",
+                vocabulary={
+                    "class_name": ["L2-RSI-2"],
+                    "subject": ["Base de Données"],
+                },
+            )
+        )
+        self.assertEqual(result["source"], "fallback")
+        self.assertEqual(result["decision"]["class_name"], "L2-RSI-2")
+        self.assertEqual(result["decision"]["subject"], "BD")
+
+    def test_18_custom_alias_configuration_is_used(self) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "SCHEDULE_ALIASES_JSON": (
+                    '{"ml": ["Machine Learning", "ML", "IA"]}'
+                )
+            },
+        ):
+            variants = schedule_store.expand_aliases("ML")
+        self.assertIn("machine learning", variants)
+        self.assertIn("ia", variants)
 
 
 if __name__ == "__main__":

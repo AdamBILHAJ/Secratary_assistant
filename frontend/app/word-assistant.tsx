@@ -1,12 +1,21 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
 
 import {
   fetchBlueprints,
   generateWordDocument,
   type BlueprintSummary,
 } from "@/lib/api";
+
+import { Badge, Card, Skeleton, Spinner, cn, focusRing } from "./ui";
 
 const QUICK_EXAMPLES = [
   {
@@ -35,6 +44,7 @@ type GeneratedState = {
   url: string;
   filename: string;
   summary: string;
+  explanation: string;
   sizeBytes: number;
 };
 
@@ -44,10 +54,66 @@ function formatBytes(bytes: number) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function PlusIcon() {
+  return (
+    <svg
+      aria-hidden
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      className="h-4 w-4"
+    >
+      <path
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        d="M12 4.5v15m7.5-7.5h-15"
+      />
+    </svg>
+  );
+}
+
+function DownloadIcon() {
+  return (
+    <svg
+      aria-hidden
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      className="h-4 w-4"
+    >
+      <path
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3"
+      />
+    </svg>
+  );
+}
+
+function GenerationSkeleton() {
+  return (
+    <Card aria-hidden>
+      <Skeleton className="h-5 w-32" />
+      <Skeleton className="mt-4 h-4 w-full" />
+      <Skeleton className="mt-2 h-4 w-2/3" />
+    </Card>
+  );
+}
+
 export default function WordAssistant() {
+  const promptId = useId();
+  const classId = useId();
+  const blueprintId = useId();
+  const promptHintId = `${promptId}-hint`;
+  const promptErrorId = `${promptId}-error`;
+  const classHintId = `${classId}-hint`;
+  const blueprintHintId = `${blueprintId}-hint`;
+
   const [prompt, setPrompt] = useState("");
   const [targetClass, setTargetClass] = useState("");
-  const [blueprintId, setBlueprintId] = useState("");
+  const [selectedBlueprintId, setSelectedBlueprintId] = useState("");
 
   const [blueprints, setBlueprints] = useState<BlueprintSummary[]>([]);
   const [blueprintsLoading, setBlueprintsLoading] = useState(true);
@@ -56,35 +122,34 @@ export default function WordAssistant() {
 
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [promptError, setPromptError] = useState<string | null>(null);
   const [generated, setGenerated] = useState<GeneratedState | null>(null);
   const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
 
+  const formRef = useRef<HTMLFormElement>(null);
+  const promptRef = useRef<HTMLTextAreaElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
   useEffect(() => {
     const controller = new AbortController();
-    let cancelled = false;
 
     fetchBlueprints(controller.signal)
       .then((response) => {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         setBlueprints(response.blueprints);
       })
-      .catch((reason: unknown) => {
-        if (cancelled || controller.signal.aborted) return;
+      .catch(() => {
+        if (controller.signal.aborted) return;
         setBlueprints([]);
         setBlueprintsError(
-          reason instanceof Error
-            ? reason.message
-            : "Could not load the allowlisted templates.",
+          "Could not load approved templates. You can still create a new document.",
         );
       })
       .finally(() => {
-        if (!cancelled) setBlueprintsLoading(false);
+        if (!controller.signal.aborted) setBlueprintsLoading(false);
       });
 
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
+    return () => controller.abort();
   }, [blueprintReload]);
 
   useEffect(() => {
@@ -93,270 +158,356 @@ export default function WordAssistant() {
     };
   }, [downloadUrl]);
 
+  useEffect(() => {
+    return () => abortRef.current?.abort();
+  }, []);
+
+  const applyExample = (examplePrompt: string) => {
+    const nextPrompt = prompt.trim()
+      ? `${prompt.trimEnd()}\n${examplePrompt}`
+      : examplePrompt;
+
+    setPrompt(nextPrompt);
+    setPromptError(null);
+
+    requestAnimationFrame(() => {
+      const node = promptRef.current;
+      if (!node) return;
+      node.focus();
+      node.setSelectionRange(nextPrompt.length, nextPrompt.length);
+    });
+  };
+
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+
     const cleanPrompt = prompt.trim();
     if (!cleanPrompt) {
-      setError("Describe the Word document you need.");
+      setPromptError("Describe the Word document you need.");
+      promptRef.current?.focus();
       return;
     }
 
-    setGenerating(true);
+    setPromptError(null);
     setError(null);
+    setGenerating(true);
     setGenerated(null);
     setDownloadUrl(null);
 
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     try {
-      const document = await generateWordDocument({
-        prompt: cleanPrompt,
-        target_class: targetClass.trim() || undefined,
-        blueprint_id: blueprintId || undefined,
-      });
+      const document = await generateWordDocument(
+        {
+          prompt: cleanPrompt,
+          target_class: targetClass.trim() || undefined,
+          blueprint_id: selectedBlueprintId || undefined,
+        },
+        controller.signal,
+      );
+
+      if (controller.signal.aborted) return;
+
       const url = URL.createObjectURL(document.blob);
       setDownloadUrl(url);
       setGenerated({
         url,
         filename: document.filename,
-        summary:
-          document.summary ||
-          "Your Word document is ready to download.",
+        summary: document.summary || "Your Word document is ready to download.",
+        explanation: document.explanation,
         sizeBytes: document.blob.size,
       });
     } catch (reason) {
+      if (controller.signal.aborted) return;
       setError(
         reason instanceof Error
           ? reason.message
           : "Could not generate the Word document.",
       );
     } finally {
-      setGenerating(false);
+      if (!controller.signal.aborted) setGenerating(false);
     }
   };
 
+  const handlePromptKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+      event.preventDefault();
+      formRef.current?.requestSubmit();
+    }
+  };
+
+  const promptDescription = [promptHintId, promptError ? promptErrorId : null]
+    .filter(Boolean)
+    .join(" ");
+
+  const blueprintHint = blueprintsLoading
+    ? "Loading approved templates…"
+    : blueprintsError
+      ? "Templates are unavailable. A new document can still be created."
+      : blueprints.length === 0
+        ? "No approved templates found. A new document will be created."
+        : `${blueprints.length} approved template${
+            blueprints.length === 1 ? "" : "s"
+          } available.`;
+
   return (
-    <section className="mt-10 rounded-2xl border border-white/10 bg-white/[0.03] p-5 shadow-2xl shadow-black/20 backdrop-blur sm:p-6">
-      <div className="flex flex-wrap items-start justify-between gap-3">
+    <div className="space-y-6">
+      <Card>
         <div>
-          <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-indigo-400">
-            Word documents
-          </p>
-          <h2 className="mt-1 text-lg font-semibold text-slate-100">
-            Word Document Assistant
+          <h2 className="text-base font-semibold text-ink">
+            Describe the document
           </h2>
-          <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-400">
-            Describe what you need in plain language. The assistant can use an
-            approved template, adapt one with targeted changes, or build a clean
-            new document.
+          <p className="mt-1 max-w-2xl text-sm leading-6 text-ink-muted">
+            Use an approved template, adapt one with targeted changes, or start
+            from scratch.
           </p>
         </div>
-        <span className="rounded-full border border-white/10 bg-white/[0.03] px-3 py-1 text-xs font-medium text-slate-400">
-          .docx
-        </span>
-      </div>
 
-      <div className="mt-5 flex flex-wrap gap-2">
-        {QUICK_EXAMPLES.map((example) => (
-          <button
-            key={example.label}
-            type="button"
-            onClick={() => setPrompt(example.prompt)}
-            className="rounded-full border border-white/10 bg-white/[0.02] px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:border-indigo-400/40 hover:bg-indigo-500/10 hover:text-indigo-200"
-          >
-            {example.label}
-          </button>
-        ))}
-      </div>
-
-      <form onSubmit={handleSubmit} className="mt-5 space-y-4">
-        <div>
-          <label
-            htmlFor="word-prompt"
-            className="text-xs font-medium text-slate-300"
-          >
-            What should the document contain?
-          </label>
-          <textarea
-            id="word-prompt"
-            value={prompt}
-            onChange={(event) => setPrompt(event.target.value)}
-            rows={5}
-            placeholder="Example: Use the Liste des Besoins template, update the date to today, and add 10 HDMI cables."
-            className="mt-2 w-full resize-y rounded-xl border border-white/10 bg-slate-950/60 px-3.5 py-3 text-sm leading-6 text-slate-100 outline-none transition placeholder:text-slate-600 focus:border-indigo-400/60 focus:ring-2 focus:ring-indigo-500/20"
-          />
-        </div>
-
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div>
-            <label
-              htmlFor="word-target-class"
-              className="text-xs font-medium text-slate-300"
-            >
-              Class <span className="text-slate-600">(optional)</span>
-            </label>
-            <input
-              id="word-target-class"
-              value={targetClass}
-              onChange={(event) => setTargetClass(event.target.value)}
-              placeholder="e.g. L1-TI-1"
-              className="mt-2 w-full rounded-xl border border-white/10 bg-slate-950/60 px-3.5 py-2.5 text-sm text-slate-100 outline-none transition placeholder:text-slate-600 focus:border-indigo-400/60 focus:ring-2 focus:ring-indigo-500/20"
-            />
-            <p className="mt-1.5 text-[11px] text-slate-500">
-              Enriches a new document with the class schedule when available.
-            </p>
-          </div>
-
-          <div>
-            <label
-              htmlFor="word-blueprint"
-              className="text-xs font-medium text-slate-300"
-            >
-              Template <span className="text-slate-600">(optional)</span>
-            </label>
-            <select
-              id="word-blueprint"
-              value={blueprintId}
-              onChange={(event) => setBlueprintId(event.target.value)}
-              disabled={blueprintsLoading || blueprints.length === 0}
-              className="mt-2 w-full rounded-xl border border-white/10 bg-slate-950/60 px-3.5 py-2.5 text-sm text-slate-100 outline-none transition focus:border-indigo-400/60 focus:ring-2 focus:ring-indigo-500/20 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              <option value="">
-                {blueprintsLoading
-                  ? "Loading templates…"
-                  : "Auto (choose template or generate from scratch)"}
-              </option>
-              {blueprints.map((blueprint) => (
-                <option key={blueprint.id} value={blueprint.id}>
-                  {blueprint.title}
-                </option>
-              ))}
-            </select>
-            <p className="mt-1.5 text-[11px] text-slate-500">
-              {blueprintsError
-                ? "Templates are unavailable; the assistant can still create a new document."
-                : `${blueprints.length} approved template${
-                    blueprints.length === 1 ? "" : "s"
-                  } available.`}
-            </p>
-          </div>
-        </div>
-
-        {blueprintsError && (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
-            <span>{blueprintsError}</span>
+        <div className="mt-5 flex flex-wrap items-center gap-2">
+          <span className="text-xs font-medium text-ink-subtle">Try</span>
+          {QUICK_EXAMPLES.map((example) => (
             <button
+              key={example.label}
               type="button"
-              onClick={() => {
-                setBlueprintsLoading(true);
-                setBlueprintsError(null);
-                setBlueprintReload((token) => token + 1);
-              }}
-              className="font-semibold text-amber-100 underline decoration-amber-300/50 underline-offset-2 hover:text-white"
+              onClick={() => applyExample(example.prompt)}
+              className={cn(
+                "inline-flex min-h-11 items-center rounded-full border border-hairline bg-panel px-3 text-xs font-medium text-ink-muted transition-colors hover:bg-panel-muted hover:text-ink sm:min-h-9",
+                focusRing,
+              )}
             >
-              Retry
+              {example.label}
             </button>
-          </div>
-        )}
-
-        {error && (
-          <div
-            role="alert"
-            className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-sm text-rose-200"
-          >
-            {error}
-          </div>
-        )}
-
-        <div className="flex flex-wrap items-center gap-3">
-          <button
-            type="submit"
-            disabled={generating}
-            className="inline-flex items-center gap-2 rounded-lg bg-indigo-500 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-400 disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {generating ? (
-              <>
-                <svg
-                  aria-hidden
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  className="h-4 w-4 animate-spin"
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99"
-                  />
-                </svg>
-                Preparing document…
-              </>
-            ) : (
-              <>
-                <svg
-                  aria-hidden
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.8"
-                  className="h-4 w-4"
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    d="M12 4.5v15m7.5-7.5h-15"
-                  />
-                </svg>
-                Generate Word document
-              </>
-            )}
-          </button>
-          <p className="text-xs text-slate-500">
-            The original templates are never modified.
-          </p>
+          ))}
         </div>
-      </form>
 
-      {generated && (
-        <div
-          role="status"
-          className="mt-5 rounded-xl border border-emerald-500/25 bg-emerald-500/[0.07] p-4"
+        <form
+          ref={formRef}
+          onSubmit={handleSubmit}
+          aria-busy={generating}
+          className="mt-5 space-y-5"
         >
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-xs font-semibold uppercase tracking-[0.16em] text-emerald-300">
-                Document ready
+          <div>
+            <label
+              htmlFor={promptId}
+              className="text-sm font-medium text-ink"
+            >
+              What should the document contain?
+            </label>
+            <p id={promptHintId} className="mt-1 text-xs text-ink-subtle">
+              Include the audience, the key points, and any dates or names.
+            </p>
+            <textarea
+              ref={promptRef}
+              id={promptId}
+              value={prompt}
+              onChange={(event) => {
+                setPrompt(event.target.value);
+                if (promptError) setPromptError(null);
+              }}
+              onKeyDown={handlePromptKeyDown}
+              rows={5}
+              aria-required="true"
+              aria-invalid={promptError ? true : undefined}
+              aria-describedby={promptDescription}
+              enterKeyHint="send"
+              placeholder="Example: Use the Liste des Besoins template, update the date to today, and add 10 HDMI cables."
+              className={cn(
+                "mt-2 min-h-36 w-full resize-y rounded-xl border border-hairline bg-panel px-3.5 py-3 text-sm leading-6 text-ink transition-colors placeholder:text-ink-subtle focus:border-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-canvas",
+                promptError && "border-bad",
+              )}
+            />
+            {promptError ? (
+              <p id={promptErrorId} role="alert" className="mt-2 text-sm text-bad">
+                {promptError}
               </p>
-              <p className="mt-1.5 text-sm leading-6 text-slate-200">
-                {generated.summary}
-              </p>
-              <p className="mt-2 truncate text-[11px] text-slate-500">
-                {generated.filename} · {formatBytes(generated.sizeBytes)}
+            ) : null}
+          </div>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label
+                htmlFor={classId}
+                className="text-sm font-medium text-ink"
+              >
+                Class{" "}
+                <span className="font-normal text-ink-subtle">(optional)</span>
+              </label>
+              <input
+                id={classId}
+                value={targetClass}
+                onChange={(event) => setTargetClass(event.target.value)}
+                aria-describedby={classHintId}
+                placeholder="e.g. L1-TI-1"
+                autoComplete="off"
+                spellCheck={false}
+                className="mt-1.5 min-h-11 w-full rounded-lg border border-hairline bg-panel px-3 text-sm text-ink transition-colors placeholder:text-ink-subtle focus:border-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-canvas sm:min-h-10"
+              />
+              <p id={classHintId} className="mt-1.5 text-xs text-ink-subtle">
+                Adds the class schedule when available.
               </p>
             </div>
+
+            <div>
+              <label
+                htmlFor={blueprintId}
+                className="text-sm font-medium text-ink"
+              >
+                Template{" "}
+                <span className="font-normal text-ink-subtle">(optional)</span>
+              </label>
+              <select
+                id={blueprintId}
+                value={selectedBlueprintId}
+                onChange={(event) =>
+                  setSelectedBlueprintId(event.target.value)
+                }
+                disabled={blueprintsLoading || blueprints.length === 0}
+                aria-describedby={blueprintHintId}
+                className="mt-1.5 min-h-11 w-full rounded-lg border border-hairline bg-panel px-3 text-sm text-ink transition-colors focus:border-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-canvas disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-10"
+              >
+                <option value="">
+                  {blueprintsLoading
+                    ? "Loading templates…"
+                    : blueprints.length === 0
+                      ? "No templates available — a new document will be created"
+                      : "Auto (choose template or generate from scratch)"}
+                </option>
+                {blueprints.map((blueprint) => (
+                  <option key={blueprint.id} value={blueprint.id}>
+                    {blueprint.title}
+                  </option>
+                ))}
+              </select>
+              <p id={blueprintHintId} className="mt-1.5 text-xs text-ink-subtle">
+                {blueprintHint}
+              </p>
+            </div>
+          </div>
+
+          {blueprintsError ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-hairline bg-warn-soft px-3.5 py-2.5 text-xs text-warn">
+              <span>{blueprintsError}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setBlueprintsLoading(true);
+                  setBlueprintsError(null);
+                  setBlueprintReload((token) => token + 1);
+                }}
+                className={cn(
+                  "inline-flex min-h-11 items-center rounded-lg px-2 font-semibold underline decoration-current/40 underline-offset-2 hover:no-underline sm:min-h-9",
+                  focusRing,
+                )}
+              >
+                Retry
+              </button>
+            </div>
+          ) : null}
+
+          {error ? (
+            <div
+              role="alert"
+              className="rounded-xl border border-hairline bg-bad-soft px-3.5 py-3 text-sm text-bad"
+            >
+              <p className="leading-6">{error}</p>
+              <button
+                type="button"
+                onClick={() => formRef.current?.requestSubmit()}
+                disabled={generating}
+                className={cn(
+                  "mt-2 inline-flex min-h-11 items-center rounded-lg px-2 text-xs font-semibold underline decoration-current/40 underline-offset-2 hover:no-underline disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-9",
+                  focusRing,
+                )}
+              >
+                Try again
+              </button>
+            </div>
+          ) : null}
+
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="submit"
+              disabled={generating}
+              className={cn(
+                "inline-flex min-h-11 items-center gap-2 rounded-lg bg-brand-solid px-4 text-sm font-semibold text-white transition-colors hover:bg-brand-solid-hover disabled:cursor-not-allowed disabled:opacity-60",
+                focusRing,
+              )}
+            >
+              {generating ? (
+                <>
+                  <Spinner />
+                  Preparing document…
+                </>
+              ) : (
+                <>
+                  <PlusIcon />
+                  Generate Word document
+                </>
+              )}
+            </button>
+            <p className="text-xs text-ink-subtle">
+              The original templates are never modified.
+            </p>
+          </div>
+        </form>
+      </Card>
+
+      <p className="sr-only" role="status" aria-live="polite">
+        {generating ? "Preparing your Word document." : ""}
+      </p>
+
+      {generating ? <GenerationSkeleton /> : null}
+
+      {generated && !generating ? (
+        <Card
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          className="bg-ok-soft"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="min-w-0">
+              <Badge tone="ok">Document ready</Badge>
+              <p className="mt-2 text-sm leading-6 text-ink">
+                {generated.summary}
+              </p>
+              <p className="mt-2 truncate text-xs text-ink-subtle">
+                {generated.filename} · {formatBytes(generated.sizeBytes)}
+              </p>
+
+              {generated.explanation ? (
+                <details className="mt-3 text-xs text-ink-muted">
+                  <summary
+                    className={cn(
+                      "inline-flex min-h-11 cursor-pointer items-center rounded-lg px-1 font-medium text-ink-muted sm:min-h-9",
+                      focusRing,
+                    )}
+                  >
+                    What changed
+                  </summary>
+                  <p className="mt-2 max-w-2xl leading-5">
+                    {generated.explanation}
+                  </p>
+                </details>
+              ) : null}
+            </div>
+
             <a
               href={generated.url}
               download={generated.filename}
-              className="inline-flex shrink-0 items-center gap-2 rounded-lg bg-emerald-500 px-4 py-2 text-sm font-semibold text-emerald-950 transition hover:bg-emerald-400"
+              className={cn(
+                "inline-flex min-h-11 shrink-0 items-center gap-2 rounded-lg bg-brand-solid px-4 text-sm font-semibold text-white transition-colors hover:bg-brand-solid-hover",
+                focusRing,
+              )}
             >
-              <svg
-                aria-hidden
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.9"
-                className="h-4 w-4"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3"
-                />
-              </svg>
+              <DownloadIcon />
               Download .docx
             </a>
           </div>
-        </div>
-      )}
-    </section>
+        </Card>
+      ) : null}
+    </div>
   );
 }

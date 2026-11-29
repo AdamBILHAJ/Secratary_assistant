@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import os
 import time
@@ -15,8 +14,7 @@ from fastapi.responses import JSONResponse
 
 from database import close_database, ping_database
 from routes import classrooms, documents, schedules
-from services.schedule_store import upsert_schedules
-from services.timetable_parser import parse_timetable_pdf
+from services.schedule_store import refresh_snapshot_from_mongo
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO").upper(),
@@ -44,7 +42,7 @@ def _env_flag(name: str, default: bool = False) -> bool:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    """Warm up Atlas, optionally sync schedules, then release the client."""
+    """Warm up Atlas, refresh the local cache, then release the client."""
     result = await ping_database()
     if result["status"] == "connected":
         logger.info("MongoDB Atlas connected (%s ms)", result["latency_ms"])
@@ -53,19 +51,15 @@ async def lifespan(_: FastAPI):
             "MongoDB Atlas unavailable at startup: %s", result.get("error", "unknown")
         )
 
-    if _env_flag("AUTO_SYNC_SCHEDULES") and result["status"] == "connected":
+    if _env_flag("AUTO_REFRESH_SCHEDULE_SNAPSHOT") and result["status"] == "connected":
         try:
-            parsed = await asyncio.to_thread(parse_timetable_pdf)
-            storage = await upsert_schedules(parsed)
+            snapshot = await refresh_snapshot_from_mongo()
             logger.info(
-                "Auto-synced %s schedule entries from %s",
-                storage["entry_count"],
-                parsed["source_file"],
+                "Refreshed schedule snapshot with %s sessions",
+                snapshot["counts"]["sessions"],
             )
         except Exception as exc:
-            logger.warning("Schedule auto-sync skipped: %s", exc)
-    elif _env_flag("AUTO_SYNC_SCHEDULES"):
-        logger.warning("Schedule auto-sync skipped: MongoDB is not connected")
+            logger.warning("Schedule snapshot refresh skipped: %s", exc)
 
     yield
     await close_database()
@@ -105,7 +99,9 @@ async def root() -> dict[str, str]:
         "service": APP_NAME,
         "docs": "/docs",
         "health": "/api/health",
-        "schedules_debug": "/api/schedules/debug-parse",
+        "schedule_sync": "/api/schedules/sync",
+        "schedule_sync_status": "/api/schedules/sync/status",
+        "schedule_snapshot": "/api/schedules/snapshot",
         "schedule_ask": "/api/schedules/ask",
         "classroom_check": "/api/classrooms/check",
         "document_blueprints": "/api/documents/blueprints",
