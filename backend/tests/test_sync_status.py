@@ -20,6 +20,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 import routes.schedules as schedules_route  # noqa: E402
+from auth_support import apply_test_auth  # noqa: E402
 from main import app  # noqa: E402
 from services.classroom_availability import (  # noqa: E402
     DEFAULT_WEEK_START,
@@ -97,6 +98,7 @@ PDF_BYTES = b"%PDF-1.4\n% minimal test header\n%%EOF\n"
 class TimetableSyncEndpointTests(unittest.TestCase):
     def setUp(self) -> None:
         self.client = TestClient(app)
+        apply_test_auth(self, app)
 
     def test_sync_status_ready(self) -> None:
         with (

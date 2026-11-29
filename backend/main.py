@@ -13,7 +13,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from database import close_database, ping_database
-from routes import classrooms, documents, schedules
+from routes import admin, auth, classrooms, documents, schedules
+from services.auth_service import seed_admin_user
 from services.schedule_store import refresh_snapshot_from_mongo
 
 logging.basicConfig(
@@ -23,7 +24,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 APP_NAME = "IT Department Automation API"
-APP_VERSION = "0.5.0"
+APP_VERSION = "0.6.0"
 STARTED_AT = time.time()
 
 CORS_ORIGINS = [
@@ -50,6 +51,18 @@ async def lifespan(_: FastAPI):
         logger.warning(
             "MongoDB Atlas unavailable at startup: %s", result.get("error", "unknown")
         )
+
+    if result["status"] == "connected":
+        try:
+            seeded = await seed_admin_user()
+            if seeded["status"] != "skipped":
+                logger.info(
+                    "Admin account %r is %s", seeded["username"], seeded["status"]
+                )
+            else:
+                logger.info("Admin seeding skipped: %s", seeded["reason"])
+        except Exception as exc:
+            logger.warning("Admin seeding skipped: %s", exc)
 
     if _env_flag("AUTO_REFRESH_SCHEDULE_SNAPSHOT") and result["status"] == "connected":
         try:
@@ -80,6 +93,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.include_router(auth.router, prefix="/api")
+app.include_router(admin.router, prefix="/api")
 app.include_router(schedules.router, prefix="/api/schedules")
 app.include_router(classrooms.router, prefix="/api/classrooms")
 app.include_router(documents.router, prefix="/api/documents")
@@ -99,6 +114,9 @@ async def root() -> dict[str, str]:
         "service": APP_NAME,
         "docs": "/docs",
         "health": "/api/health",
+        "auth_signup": "/api/auth/signup",
+        "auth_login": "/api/auth/login",
+        "admin_overview": "/api/admin/overview",
         "schedule_sync": "/api/schedules/sync",
         "schedule_sync_status": "/api/schedules/sync/status",
         "schedule_snapshot": "/api/schedules/snapshot",

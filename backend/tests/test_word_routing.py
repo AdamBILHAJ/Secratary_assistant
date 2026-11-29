@@ -29,6 +29,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 import services.gemini_service as gemini_service  # noqa: E402
+from auth_support import apply_test_auth  # noqa: E402
 from main import app  # noqa: E402
 from services.doc_generator import execute_word_decision  # noqa: E402
 
@@ -60,6 +61,7 @@ def _cell_border(cell, edge: str = "top") -> str | None:
 class WordRoutingTests(unittest.TestCase):
     def setUp(self) -> None:
         self.client = TestClient(app)
+        apply_test_auth(self, app)
         self._old_api_key = os.environ.pop("GEMINI_API_KEY", None)
         self.blueprints = self.client.get("/api/documents/blueprints").json()[
             "blueprints"

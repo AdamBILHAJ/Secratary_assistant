@@ -26,6 +26,7 @@ if str(BACKEND_DIR) not in sys.path:
 
 import routes.schedules as schedules_route  # noqa: E402
 import services.gemini_service as gemini_service  # noqa: E402
+from auth_support import apply_test_auth  # noqa: E402
 import services.schedule_query as schedule_query  # noqa: E402
 import services.schedule_store as schedule_store  # noqa: E402
 from main import app  # noqa: E402
@@ -202,6 +203,7 @@ def _with_gemini_decision(decision: ScheduleQueryDecision, coroutine_factory):
 class ScheduleQueryTests(unittest.TestCase):
     def setUp(self) -> None:
         self.client = TestClient(app)
+        apply_test_auth(self, app)
         self._old_api_key = os.environ.pop("GEMINI_API_KEY", None)
         self._snapshot_dir = Path(tempfile.mkdtemp(prefix="schedule-query-"))
         snapshot_env = patch.dict(
