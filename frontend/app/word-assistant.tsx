@@ -14,31 +14,9 @@ import {
   generateWordDocument,
   type BlueprintSummary,
 } from "@/lib/api";
+import { useTranslation } from "@/lib/i18n";
 
 import { Badge, Card, Skeleton, Spinner, cn, focusRing } from "./ui";
-
-const QUICK_EXAMPLES = [
-  {
-    label: "Update a template",
-    prompt:
-      "Use the latest Liste des Besoins template and update the date to today.",
-  },
-  {
-    label: "Edit the needs list",
-    prompt:
-      "Add 10 HDMI cables and remove scotch from the Liste des Besoins, date 22/11/2026.",
-  },
-  {
-    label: "Create a service note",
-    prompt:
-      "Create a service note about lab maintenance, with a short introduction and next steps.",
-  },
-  {
-    label: "Draft a class schedule",
-    prompt:
-      "Create a schedule note for the class, with a clear timetable and notes section.",
-  },
-];
 
 type GeneratedState = {
   url: string;
@@ -103,6 +81,8 @@ function GenerationSkeleton() {
 }
 
 export default function WordAssistant() {
+  const { t } = useTranslation();
+
   const promptId = useId();
   const classId = useId();
   const blueprintId = useId();
@@ -141,16 +121,14 @@ export default function WordAssistant() {
       .catch(() => {
         if (controller.signal.aborted) return;
         setBlueprints([]);
-        setBlueprintsError(
-          "Could not load approved templates. You can still create a new document.",
-        );
+        setBlueprintsError(t.word.styleHintUnavailable);
       })
       .finally(() => {
         if (!controller.signal.aborted) setBlueprintsLoading(false);
       });
 
     return () => controller.abort();
-  }, [blueprintReload]);
+  }, [blueprintReload, t.word.styleHintUnavailable]);
 
   useEffect(() => {
     return () => {
@@ -183,7 +161,7 @@ export default function WordAssistant() {
 
     const cleanPrompt = prompt.trim();
     if (!cleanPrompt) {
-      setPromptError("Describe the Word document you need.");
+      setPromptError(t.word.promptError);
       promptRef.current?.focus();
       return;
     }
@@ -215,17 +193,13 @@ export default function WordAssistant() {
       setGenerated({
         url,
         filename: document.filename,
-        summary: document.summary || "Your Word document is ready to download.",
+        summary: document.summary || t.word.ready,
         explanation: document.explanation,
         sizeBytes: document.blob.size,
       });
-    } catch (reason) {
+    } catch {
       if (controller.signal.aborted) return;
-      setError(
-        reason instanceof Error
-          ? reason.message
-          : "Could not generate the Word document.",
-      );
+      setError(t.word.genericError);
     } finally {
       if (!controller.signal.aborted) setGenerating(false);
     }
@@ -243,31 +217,30 @@ export default function WordAssistant() {
     .join(" ");
 
   const blueprintHint = blueprintsLoading
-    ? "Loading approved templates…"
+    ? t.word.styleHintLoading
     : blueprintsError
-      ? "Templates are unavailable. A new document can still be created."
+      ? t.word.styleHintUnavailable
       : blueprints.length === 0
-        ? "No approved templates found. A new document will be created."
-        : `${blueprints.length} approved template${
-            blueprints.length === 1 ? "" : "s"
-          } available.`;
+        ? t.word.styleHintEmpty
+        : t.word.styleHintReady(blueprints.length);
 
   return (
     <div className="space-y-6">
       <Card>
         <div>
           <h2 className="text-base font-semibold text-ink">
-            Describe the document
+            {t.word.describeTitle}
           </h2>
           <p className="mt-1 max-w-2xl text-sm leading-6 text-ink-muted">
-            Use an approved template, adapt one with targeted changes, or start
-            from scratch.
+            {t.word.describeDescription}
           </p>
         </div>
 
         <div className="mt-5 flex flex-wrap items-center gap-2">
-          <span className="text-xs font-medium text-ink-subtle">Try</span>
-          {QUICK_EXAMPLES.map((example) => (
+          <span className="text-xs font-medium text-ink-subtle">
+            {t.word.tryLabel}
+          </span>
+          {t.word.examples.map((example) => (
             <button
               key={example.label}
               type="button"
@@ -293,10 +266,10 @@ export default function WordAssistant() {
               htmlFor={promptId}
               className="text-sm font-medium text-ink"
             >
-              What should the document contain?
+              {t.word.contentLabel}
             </label>
             <p id={promptHintId} className="mt-1 text-xs text-ink-subtle">
-              Include the audience, the key points, and any dates or names.
+              {t.word.contentHint}
             </p>
             <textarea
               ref={promptRef}
@@ -312,7 +285,7 @@ export default function WordAssistant() {
               aria-invalid={promptError ? true : undefined}
               aria-describedby={promptDescription}
               enterKeyHint="send"
-              placeholder="Example: Use the Liste des Besoins template, update the date to today, and add 10 HDMI cables."
+              placeholder={t.word.contentPlaceholder}
               className={cn(
                 "mt-2 min-h-36 w-full resize-y rounded-xl border border-hairline bg-panel px-3.5 py-3 text-sm leading-6 text-ink transition-colors placeholder:text-ink-subtle focus:border-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-canvas",
                 promptError && "border-bad",
@@ -331,21 +304,23 @@ export default function WordAssistant() {
                 htmlFor={classId}
                 className="text-sm font-medium text-ink"
               >
-                Class{" "}
-                <span className="font-normal text-ink-subtle">(optional)</span>
+                {t.word.classLabel}{" "}
+                <span className="font-normal text-ink-subtle">
+                  ({t.word.optional})
+                </span>
               </label>
               <input
                 id={classId}
                 value={targetClass}
                 onChange={(event) => setTargetClass(event.target.value)}
                 aria-describedby={classHintId}
-                placeholder="e.g. L1-TI-1"
+                placeholder={t.word.classPlaceholder}
                 autoComplete="off"
                 spellCheck={false}
                 className="mt-1.5 min-h-11 w-full rounded-lg border border-hairline bg-panel px-3 text-sm text-ink transition-colors placeholder:text-ink-subtle focus:border-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-canvas sm:min-h-10"
               />
               <p id={classHintId} className="mt-1.5 text-xs text-ink-subtle">
-                Adds the class schedule when available.
+                {t.word.classHint}
               </p>
             </div>
 
@@ -354,8 +329,10 @@ export default function WordAssistant() {
                 htmlFor={blueprintId}
                 className="text-sm font-medium text-ink"
               >
-                Template{" "}
-                <span className="font-normal text-ink-subtle">(optional)</span>
+                {t.word.styleLabel}{" "}
+                <span className="font-normal text-ink-subtle">
+                  ({t.word.optional})
+                </span>
               </label>
               <select
                 id={blueprintId}
@@ -369,10 +346,10 @@ export default function WordAssistant() {
               >
                 <option value="">
                   {blueprintsLoading
-                    ? "Loading templates…"
+                    ? t.word.styleLoading
                     : blueprints.length === 0
-                      ? "No templates available — a new document will be created"
-                      : "Auto (choose template or generate from scratch)"}
+                      ? t.word.styleNone
+                      : t.word.styleAuto}
                 </option>
                 {blueprints.map((blueprint) => (
                   <option key={blueprint.id} value={blueprint.id}>
@@ -401,7 +378,7 @@ export default function WordAssistant() {
                   focusRing,
                 )}
               >
-                Retry
+                {t.word.retry}
               </button>
             </div>
           ) : null}
@@ -421,7 +398,7 @@ export default function WordAssistant() {
                   focusRing,
                 )}
               >
-                Try again
+                {t.word.tryAgain}
               </button>
             </div>
           ) : null}
@@ -438,24 +415,22 @@ export default function WordAssistant() {
               {generating ? (
                 <>
                   <Spinner />
-                  Preparing document…
+                  {t.word.generating}
                 </>
               ) : (
                 <>
                   <PlusIcon />
-                  Generate Word document
+                  {t.word.generate}
                 </>
               )}
             </button>
-            <p className="text-xs text-ink-subtle">
-              The original templates are never modified.
-            </p>
+            <p className="text-xs text-ink-subtle">{t.word.originalHint}</p>
           </div>
         </form>
       </Card>
 
       <p className="sr-only" role="status" aria-live="polite">
-        {generating ? "Preparing your Word document." : ""}
+        {generating ? t.word.screenReaderGenerating : ""}
       </p>
 
       {generating ? <GenerationSkeleton /> : null}
@@ -469,7 +444,7 @@ export default function WordAssistant() {
         >
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="min-w-0">
-              <Badge tone="ok">Document ready</Badge>
+              <Badge tone="ok">{t.word.ready}</Badge>
               <p className="mt-2 text-sm leading-6 text-ink">
                 {generated.summary}
               </p>
@@ -485,7 +460,7 @@ export default function WordAssistant() {
                       focusRing,
                     )}
                   >
-                    What changed
+                    {t.word.whatChanged}
                   </summary>
                   <p className="mt-2 max-w-2xl leading-5">
                     {generated.explanation}
@@ -503,7 +478,7 @@ export default function WordAssistant() {
               )}
             >
               <DownloadIcon />
-              Download .docx
+              {t.word.download}
             </a>
           </div>
         </Card>

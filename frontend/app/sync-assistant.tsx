@@ -8,16 +8,21 @@ import {
   type TimetableSyncResult,
   type TimetableSyncStatus,
 } from "@/lib/api";
+import { useTranslation } from "@/lib/i18n";
 
 import { Badge, Card, EmptyState, Skeleton, Spinner, cn, focusRing } from "./ui";
 
 const ANCHOR_WEEK_START = "2026-09-07";
 
-function formatTimestamp(value: string | null | undefined): string {
-  if (!value) return "Not synced yet";
+function formatTimestamp(
+  value: string | null | undefined,
+  locale: string,
+  fallback: string,
+): string {
+  if (!value) return fallback;
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString([], {
+  return date.toLocaleString(locale, {
     dateStyle: "medium",
     timeStyle: "short",
   });
@@ -99,6 +104,8 @@ function CountCard({ label, value }: { label: string; value: number }) {
 }
 
 export default function SyncAssistant() {
+  const { locale, t } = useTranslation();
+
   const [status, setStatus] = useState<TimetableSyncStatus | null>(null);
   const [statusLoading, setStatusLoading] = useState(true);
   const [statusError, setStatusError] = useState<string | null>(null);
@@ -111,6 +118,11 @@ export default function SyncAssistant() {
 
   const statusAbortRef = useRef<AbortController | null>(null);
   const syncAbortRef = useRef<AbortController | null>(null);
+  const loadErrorRef = useRef(t.sync.loadError);
+
+  useEffect(() => {
+    loadErrorRef.current = t.sync.loadError;
+  }, [t.sync.loadError]);
 
   const refreshStatus = useCallback(async () => {
     statusAbortRef.current?.abort();
@@ -123,13 +135,9 @@ export default function SyncAssistant() {
     try {
       const next = await fetchTimetableSyncStatus(controller.signal);
       if (!controller.signal.aborted) setStatus(next);
-    } catch (reason) {
+    } catch {
       if (controller.signal.aborted) return;
-      setStatusError(
-        reason instanceof Error
-          ? reason.message
-          : "Could not load the timetable sync status.",
-      );
+      setStatusError(loadErrorRef.current);
     } finally {
       if (!controller.signal.aborted) setStatusLoading(false);
     }
@@ -146,13 +154,9 @@ export default function SyncAssistant() {
         if (!active) return;
         setStatus(next);
         setStatusError(null);
-      } catch (reason) {
+      } catch {
         if (!active || controller.signal.aborted) return;
-        setStatusError(
-          reason instanceof Error
-            ? reason.message
-            : "Could not load the timetable sync status.",
-        );
+        setStatusError(loadErrorRef.current);
       } finally {
         if (active && !controller.signal.aborted) setStatusLoading(false);
       }
@@ -175,7 +179,7 @@ export default function SyncAssistant() {
 
   const handleSync = async () => {
     if (!selectedFile) {
-      setSyncError("Choose a timetable PDF before starting the sync.");
+      setSyncError(t.sync.chooseFileError);
       return;
     }
 
@@ -183,7 +187,7 @@ export default function SyncAssistant() {
       selectedFile.name.toLowerCase().endsWith(".pdf") ||
       selectedFile.type === "application/pdf";
     if (!isPdf) {
-      setSyncError("The selected file must be a PDF document.");
+      setSyncError(t.sync.pdfError);
       return;
     }
 
@@ -204,34 +208,43 @@ export default function SyncAssistant() {
       if (controller.signal.aborted) return;
       setSyncResult(result);
       await refreshStatus();
-    } catch (reason) {
+    } catch {
       if (controller.signal.aborted) return;
-      setSyncError(
-        reason instanceof Error
-          ? reason.message
-          : "Could not synchronise the timetable.",
-      );
+      setSyncError(t.sync.syncError);
     } finally {
       if (!controller.signal.aborted) setSyncing(false);
     }
   };
 
+  const cacheLabel = (state: string) =>
+    state === "ready"
+      ? t.sync.cacheReady
+      : state === "invalid"
+        ? t.sync.cacheInvalid
+        : t.sync.cacheMissing;
+
+  // cacheLine already adds the timetable prefix, so pass a short state phrase.
+  const cacheStateLabel = (state: string) =>
+    state === "ready"
+      ? t.sync.upToDate
+      : state === "invalid"
+        ? t.sync.needsSync
+        : t.sync.notSynced;
+
   const snapshotState = status?.snapshot.status ?? "missing";
   const snapshotTone =
     snapshotState === "ready" ? "ok" : snapshotState === "invalid" ? "warn" : "neutral";
-  const snapshotLabel =
-    snapshotState === "ready"
-      ? "JSON cache ready"
-      : snapshotState === "invalid"
-        ? "JSON cache invalid"
-        : "JSON cache missing";
+  const snapshotLabel = cacheLabel(snapshotState);
+
+  const modeLabel =
+    syncResult?.sync_mode === "replace" ? t.sync.modeReplace : t.sync.modeMerge;
 
   const announcements = statusLoading
-    ? "Loading timetable sync status."
+    ? t.sync.announceLoading
     : syncing
-      ? "Uploading and synchronising the timetable PDF."
+      ? t.sync.announceUploading
       : syncResult
-        ? "Timetable synchronised successfully."
+        ? t.sync.announceComplete
         : "";
 
   return (
@@ -240,12 +253,10 @@ export default function SyncAssistant() {
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="max-w-2xl">
             <h2 className="text-base font-semibold text-ink">
-              Timetable snapshot
+              {t.sync.snapshotTitle}
             </h2>
             <p className="mt-1 text-sm leading-6 text-ink-muted">
-              Weeks are anchored to Monday 7 September 2026. Q1 and Q2 alternate
-              every seven days. Schedule questions use a local JSON cache backed
-              by MongoDB.
+              {t.sync.snapshotDescription}
             </p>
           </div>
           <button
@@ -258,7 +269,7 @@ export default function SyncAssistant() {
             )}
           >
             {statusLoading ? <Spinner /> : <RefreshIcon />}
-            Refresh status
+            {t.sync.refresh}
           </button>
         </div>
 
@@ -280,7 +291,7 @@ export default function SyncAssistant() {
                   focusRing,
                 )}
               >
-                Retry
+                {t.sync.retry}
               </button>
             </div>
           ) : null}
@@ -288,11 +299,14 @@ export default function SyncAssistant() {
           {status && !statusLoading && !statusError ? (
             <div className="space-y-4">
               <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                <CountCard label="Classes" value={status.counts.classes} />
-                <CountCard label="Rooms" value={status.counts.rooms} />
-                <CountCard label="Sessions" value={status.counts.sessions} />
+                <CountCard label={t.sync.classes} value={status.counts.classes} />
+                <CountCard label={t.sync.rooms} value={status.counts.rooms} />
+                <CountCard
+                  label={t.sync.sessions}
+                  value={status.counts.sessions}
+                />
                 <div className="rounded-xl border border-hairline bg-brand-soft p-3">
-                  <dt className="text-xs text-brand">Active week</dt>
+                  <dt className="text-xs text-brand">{t.sync.activeWeek}</dt>
                   <dd className="mt-2 text-2xl font-semibold text-ink">
                     {status.active_week}
                   </dd>
@@ -303,26 +317,30 @@ export default function SyncAssistant() {
                 <Badge tone={snapshotTone}>{snapshotLabel}</Badge>
                 {status.snapshot.sync_version !== null ? (
                   <Badge tone="neutral">
-                    Version {status.snapshot.sync_version}
+                    {t.sync.versionLabel} {status.snapshot.sync_version}
                   </Badge>
                 ) : null}
               </div>
 
               <dl className="grid gap-3 text-sm sm:grid-cols-3">
                 <div>
-                  <dt className="text-xs text-ink-subtle">Last synced</dt>
+                  <dt className="text-xs text-ink-subtle">{t.sync.lastSynced}</dt>
                   <dd className="mt-1 text-ink">
-                    {formatTimestamp(status.last_synced_at)}
+                    {formatTimestamp(
+                      status.last_synced_at,
+                      locale,
+                      t.sync.notSynced,
+                    )}
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-xs text-ink-subtle">Week start</dt>
+                  <dt className="text-xs text-ink-subtle">{t.sync.weekStart}</dt>
                   <dd className="mt-1 tabular-nums text-ink">
                     {status.week_start || ANCHOR_WEEK_START}
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-xs text-ink-subtle">Source file</dt>
+                  <dt className="text-xs text-ink-subtle">{t.sync.sourceFile}</dt>
                   <dd className="mt-1 break-words text-ink">
                     {status.source_file ?? "—"}
                   </dd>
@@ -330,18 +348,16 @@ export default function SyncAssistant() {
               </dl>
 
               {status.warnings.length > 0 ? (
-                <ul className="space-y-1.5 rounded-xl border border-hairline bg-warn-soft px-3.5 py-2.5 text-xs leading-5 text-warn">
-                  {status.warnings.map((warning) => (
-                    <li key={warning}>{warning}</li>
-                  ))}
-                </ul>
+                <p className="rounded-xl border border-hairline bg-warn-soft px-3.5 py-2.5 text-xs leading-5 text-warn">
+                  {t.sync.warningsNotice}
+                </p>
               ) : null}
 
               {!status.ready ? (
                 <Card className="border-dashed bg-panel-muted/40">
                   <EmptyState
-                    title="No timetable stored yet"
-                    description="Upload a timetable PDF to load classes, rooms, and sessions into MongoDB and the local cache."
+                    title={t.sync.noTimetableTitle}
+                    description={t.sync.noTimetableDescription}
                   />
                 </Card>
               ) : null}
@@ -353,15 +369,19 @@ export default function SyncAssistant() {
       <Card>
         <div className="max-w-2xl">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-base font-semibold text-ink">Upload timetable</h2>
+            <h2 className="text-base font-semibold text-ink">
+              {t.sync.uploadTitle}
+            </h2>
             <Badge tone={syncing ? "brand" : status?.ready ? "ok" : "neutral"}>
-              {syncing ? "Working" : status?.ready ? "Up to date" : "Needs sync"}
+              {syncing
+                ? t.sync.working
+                : status?.ready
+                  ? t.sync.upToDate
+                  : t.sync.needsSync}
             </Badge>
           </div>
           <p className="mt-1 text-sm leading-6 text-ink-muted">
-            Choose the exported class timetable PDF. It is validated, parsed from
-            a temporary file, stored in MongoDB, and mirrored to a fast local
-            JSON snapshot.
+            {t.sync.uploadDescription}
           </p>
         </div>
 
@@ -371,7 +391,7 @@ export default function SyncAssistant() {
               htmlFor="timetable-pdf"
               className="block text-xs font-medium text-ink"
             >
-              Timetable PDF
+              {t.sync.fileLabel}
             </label>
             <input
               id="timetable-pdf"
@@ -380,14 +400,14 @@ export default function SyncAssistant() {
               accept=".pdf,application/pdf"
               onChange={(event) => handleFileChange(event.target.files?.[0] ?? null)}
               className={cn(
-                "mt-2 block w-full rounded-lg border border-hairline bg-canvas px-3 py-2 text-sm text-ink-muted file:mr-3 file:min-h-9 file:rounded-md file:border-0 file:bg-brand-soft file:px-3 file:text-xs file:font-semibold file:text-brand",
+                "mt-2 block w-full rounded-lg border border-hairline bg-canvas px-3 py-2 text-sm text-ink-muted file:me-3 file:min-h-9 file:rounded-md file:border-0 file:bg-brand-soft file:px-3 file:text-xs file:font-semibold file:text-brand",
                 focusRing,
               )}
             />
             <p className="mt-2 text-xs text-ink-subtle">
               {selectedFile
                 ? `${selectedFile.name} · ${formatBytes(selectedFile.size)}`
-                : "No file selected. PDF up to 25 MB."}
+                : t.sync.noFile}
             </p>
           </div>
 
@@ -399,9 +419,9 @@ export default function SyncAssistant() {
               className="mt-0.5 h-4 w-4 shrink-0 accent-[#0066CC]"
             />
             <span>
-              Replace every stored session instead of merging with this file.
+              {t.sync.replaceLabel}
               <span className="mt-1 block text-xs text-ink-subtle">
-                Use this when the new PDF is the complete timetable.
+                {t.sync.replaceHint}
               </span>
             </span>
           </label>
@@ -419,18 +439,16 @@ export default function SyncAssistant() {
               {syncing ? (
                 <>
                   <Spinner />
-                  Uploading…
+                  {t.sync.uploading}
                 </>
               ) : (
                 <>
                   <UploadIcon />
-                  Upload &amp; sync
+                  {t.sync.uploadButton}
                 </>
               )}
             </button>
-            <p className="text-xs text-ink-subtle">
-              Temporary uploads are removed after parsing.
-            </p>
+            <p className="text-xs text-ink-subtle">{t.sync.tempHint}</p>
           </div>
         </div>
 
@@ -453,7 +471,7 @@ export default function SyncAssistant() {
                 focusRing,
               )}
             >
-              Try again
+              {t.sync.retry}
             </button>
           </div>
         ) : null}
@@ -462,31 +480,39 @@ export default function SyncAssistant() {
           <Card role="status" aria-live="polite" className="mt-5 bg-ok-soft">
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div className="min-w-0">
-                <Badge tone="ok">Sync complete</Badge>
+                <Badge tone="ok">{t.sync.syncComplete}</Badge>
                 <p className="mt-2 text-sm leading-6 text-ink">
-                  {syncResult.message}
+                  {t.sync.announceComplete}
                 </p>
                 <p className="mt-2 text-xs text-ink-muted">
-                  {syncResult.entry_count.toLocaleString()} sessions ·{" "}
-                  {syncResult.class_count.toLocaleString()} classes ·{" "}
-                  {syncResult.room_count.toLocaleString()} rooms ·{" "}
-                  {syncResult.active_week} · {syncResult.sync_mode} mode ·{" "}
-                  {formatTimestamp(syncResult.synced_at ?? syncResult.storage.synced_at)}
+                  {t.sync.resultLine(
+                    syncResult.entry_count,
+                    syncResult.class_count,
+                    syncResult.room_count,
+                    syncResult.active_week,
+                    modeLabel,
+                  )}
+                  {" · "}
+                  {formatTimestamp(
+                    syncResult.synced_at ?? syncResult.storage.synced_at,
+                    locale,
+                    t.sync.notSynced,
+                  )}
                 </p>
                 <p className="mt-1 text-xs text-ink-muted">
-                  JSON cache: {syncResult.snapshot.status} · v
-                  {syncResult.snapshot.sync_version ?? "—"}
+                  {t.sync.cacheLine(
+                    cacheStateLabel(syncResult.snapshot.status),
+                    syncResult.snapshot.sync_version,
+                  )}
                 </p>
               </div>
               <Badge tone="brand">{syncResult.source_file}</Badge>
             </div>
 
             {syncResult.warnings.length > 0 ? (
-              <ul className="mt-3 space-y-1.5 text-xs leading-5 text-warn">
-                {syncResult.warnings.map((warning) => (
-                  <li key={warning}>{warning}</li>
-                ))}
-              </ul>
+              <p className="mt-3 text-xs leading-5 text-warn">
+                {t.sync.warningsNotice}
+              </p>
             ) : null}
           </Card>
         ) : null}

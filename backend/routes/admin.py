@@ -15,7 +15,7 @@ from services.schedule_store import refresh_snapshot_from_mongo, snapshot_file_s
 
 logger = logging.getLogger(__name__)
 
-SERVICE_NAME = "IT Department Automation API"
+SERVICE_NAME = "SHIFT — Smart Hub for ISET Facilities & Timetables"
 SERVICE_VERSION = "0.6.0"
 
 router = APIRouter(

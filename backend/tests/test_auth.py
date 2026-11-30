@@ -134,18 +134,46 @@ class AuthServiceTests(unittest.TestCase):
             patch.object(auth_service, "users_collection", return_value=collection),
         ):
             first = asyncio.run(auth_service.seed_admin_user())
+            first_hash = collection.documents[0]["password_hash"]
             second = asyncio.run(auth_service.seed_admin_user())
 
         self.assertEqual(first["status"], "seeded")
-        self.assertEqual(second["status"], "updated")
+        self.assertEqual(second["status"], "exists")
+        self.assertFalse(second["password_updated"])
         self.assertEqual(first["username"], "opsadmin")
         self.assertEqual(len(collection.documents), 1)
         admin = collection.documents[0]
         self.assertEqual(admin["role"], "admin")
         self.assertEqual(admin["status"], "active")
+        self.assertEqual(admin["password_hash"], first_hash)
         self.assertTrue(
             auth_service.verify_password("StrongPassword123", admin["password_hash"])
         )
+
+    def test_force_seed_updates_password_when_requested(self) -> None:
+        collection = FakeUsersCollection()
+        with (
+            patch.dict("os.environ", ADMIN_ENV, clear=True),
+            patch.object(auth_service, "users_collection", return_value=collection),
+        ):
+            asyncio.run(auth_service.seed_admin_user())
+
+        with (
+            patch.dict(
+                "os.environ",
+                {"ADMIN_USERNAME": "volk", "ADMIN_PASSWORD": "NewStrongPassword123"},
+                clear=True,
+            ),
+            patch.object(auth_service, "users_collection", return_value=collection),
+        ):
+            result = asyncio.run(auth_service.seed_admin_user(force=True))
+
+        self.assertEqual(result["status"], "updated")
+        self.assertTrue(result["password_updated"])
+        self.assertEqual(len(collection.documents), 1)
+        stored_hash = collection.documents[0]["password_hash"]
+        self.assertTrue(auth_service.verify_password("NewStrongPassword123", stored_hash))
+        self.assertFalse(auth_service.verify_password("StrongPassword123", stored_hash))
 
     def test_default_admin_username_is_volk(self) -> None:
         collection = FakeUsersCollection()
