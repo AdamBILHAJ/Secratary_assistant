@@ -70,6 +70,11 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+html[dir="rtl"] body {
+  font-family: "Noto Naskh Arabic", "Geeza Pro", "Traditional Arabic",
+    var(--font-geist-sans), system-ui, sans-serif;
+}
+
 ::selection {
   background: var(--brand-soft);
   color: var(--brand);

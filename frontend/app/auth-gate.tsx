@@ -14,13 +14,15 @@ import {
   type SignupInput,
 } from "@/lib/api";
 
+import { useTranslation, LanguageSwitcher } from "@/lib/i18n";
+
 import { Badge, Card, Spinner, cn, focusRing } from "./ui";
 
 type AuthTab = "signin" | "signup";
 
-const TABS: Array<{ id: AuthTab; label: string }> = [
-  { id: "signin", label: "Sign in" },
-  { id: "signup", label: "Sign up" },
+const TABS: Array<{ id: AuthTab }> = [
+  { id: "signin" },
+  { id: "signup" },
 ];
 
 const inputClass = cn(
@@ -40,6 +42,7 @@ export default function AuthGate({
 }: {
   onAuthenticated: (session: AuthSession) => void;
 }) {
+  const { language, t } = useTranslation();
   const [tab, setTab] = useState<AuthTab>("signin");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -58,9 +61,13 @@ export default function AuthGate({
     event: KeyboardEvent<HTMLButtonElement>,
     index: number,
   ) => {
+    const forwardKey = language === "ar" ? "ArrowLeft" : "ArrowRight";
+    const backwardKey = language === "ar" ? "ArrowRight" : "ArrowLeft";
     let nextIndex: number | null = null;
-    if (event.key === "ArrowRight") nextIndex = (index + 1) % TABS.length;
-    if (event.key === "ArrowLeft") nextIndex = (index - 1 + TABS.length) % TABS.length;
+    if (event.key === forwardKey) nextIndex = (index + 1) % TABS.length;
+    if (event.key === backwardKey) {
+      nextIndex = (index - 1 + TABS.length) % TABS.length;
+    }
     if (event.key === "Home") nextIndex = 0;
     if (event.key === "End") nextIndex = TABS.length - 1;
     if (nextIndex === null) return;
@@ -79,10 +86,8 @@ export default function AuthGate({
       const session = await signIn({ identifier, password });
       setPassword("");
       onAuthenticated(session);
-    } catch (caught) {
-      setError(
-        caught instanceof Error ? caught.message : "Could not sign in. Try again.",
-      );
+    } catch {
+      setError(t.auth.signInError);
     } finally {
       setBusy(false);
     }
@@ -97,16 +102,10 @@ export default function AuthGate({
       const result = await signUp(signup);
       setSignup((current) => ({ ...current, password: "" }));
       setNotice(
-        result.email.sent
-          ? "Request submitted. An approval email is on its way to belhaadam17@gmail.com."
-          : "Request submitted. It stays pending until an administrator approves it.",
+        result.email.sent ? t.auth.noticeEmailSent : t.auth.noticePending,
       );
-    } catch (caught) {
-      setError(
-        caught instanceof Error
-          ? caught.message
-          : "Could not submit the request. Try again.",
-      );
+    } catch {
+      setError(t.auth.signUpError);
     } finally {
       setBusy(false);
     }
@@ -115,7 +114,7 @@ export default function AuthGate({
   return (
     <div className="flex min-h-dvh flex-col bg-canvas">
       <header className="border-b border-chrome-border bg-chrome">
-        <div className="mx-auto flex w-full max-w-5xl items-center gap-3 px-4 py-4 sm:px-6">
+        <div className="mx-auto flex w-full max-w-5xl flex-wrap items-center gap-3 px-4 py-4 sm:flex-nowrap sm:px-6">
           <div
             aria-hidden
             className="flex h-9 w-9 items-center justify-center rounded-xl bg-brand-soft text-brand"
@@ -140,34 +139,38 @@ export default function AuthGate({
             </svg>
           </div>
           <div>
-            <p className="text-sm font-semibold tracking-tight text-ink">
-              Department Workspace
+            <p className="text-sm font-semibold tracking-tight text-ink">SHIFT</p>
+            <p className="text-xs text-ink-subtle">
+              {t.shell.brandSubtitle}
             </p>
-            <p className="text-xs text-ink-subtle">ISET Radès · IT department</p>
+            <p className="text-[11px] text-ink-subtle">{t.shell.department}</p>
           </div>
+          <LanguageSwitcher className="ms-auto" />
         </div>
       </header>
 
       <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col items-center justify-center px-4 py-10 sm:px-6">
         <div className="w-full max-w-lg">
           <div className="mb-6 text-center">
-            <Badge tone="brand">Secure access</Badge>
+            <Badge tone="brand">{t.auth.secureAccess}</Badge>
             <h1 className="mt-3 text-2xl font-semibold tracking-tight text-ink sm:text-3xl">
-              Welcome back
+              {t.auth.welcome}
             </h1>
             <p className="mt-2 text-sm leading-6 text-ink-muted">
-              Sign in to manage schedules, documents, and workspace settings.
+              {t.auth.intro}
             </p>
           </div>
 
           <Card className="p-6 sm:p-8">
             <div
               role="tablist"
-              aria-label="Account access"
+              aria-label={t.auth.accountAccess}
               className="flex gap-1 rounded-xl border border-hairline bg-panel-muted p-1"
             >
               {TABS.map((item, index) => {
                 const active = tab === item.id;
+                const label =
+                  item.id === "signin" ? t.auth.signInTab : t.auth.signUpTab;
                 return (
                   <button
                     key={item.id}
@@ -194,7 +197,7 @@ export default function AuthGate({
                       focusRing,
                     )}
                   >
-                    {item.label}
+                    {label}
                   </button>
                 );
               })}
@@ -209,34 +212,34 @@ export default function AuthGate({
               <form onSubmit={handleSignIn} className="mt-6 space-y-5">
                 <div>
                   <label htmlFor="signin-identity" className="text-sm font-medium text-ink">
-                    Username or email
+                    {t.auth.identity}
                   </label>
                   <input
                     id="signin-identity"
                     name="identifier"
                     type="text"
                     autoComplete="username"
-                    placeholder="volk or you@example.com"
+                    placeholder={t.auth.identityPlaceholder}
                     value={identifier}
                     onChange={(event) => setIdentifier(event.target.value)}
                     className={inputClass}
                     required
                   />
                   <p className="mt-2 text-xs text-ink-subtle">
-                    The administrator account is <span className="font-medium text-ink">volk</span>.
+                    {t.auth.adminHint}
                   </p>
                 </div>
 
                 <div>
                   <label htmlFor="signin-password" className="text-sm font-medium text-ink">
-                    Password
+                    {t.auth.password}
                   </label>
                   <input
                     id="signin-password"
                     name="password"
                     type="password"
                     autoComplete="current-password"
-                    placeholder="Enter your password"
+                    placeholder={t.auth.passwordPlaceholder}
                     value={password}
                     onChange={(event) => setPassword(event.target.value)}
                     className={inputClass}
@@ -246,7 +249,7 @@ export default function AuthGate({
 
                 <button type="submit" disabled={busy} className={buttonClass}>
                   {busy ? <Spinner /> : null}
-                  {busy ? "Signing in…" : "Sign in"}
+                  {busy ? t.auth.signingIn : t.auth.signIn}
                 </button>
               </form>
             </section>
@@ -260,14 +263,14 @@ export default function AuthGate({
               <form onSubmit={handleSignUp} className="mt-6 space-y-4">
                 <div>
                   <label htmlFor="signup-name" className="text-sm font-medium text-ink">
-                    Full name
+                    {t.auth.fullName}
                   </label>
                   <input
                     id="signup-name"
                     name="full_name"
                     type="text"
                     autoComplete="name"
-                    placeholder="Your name"
+                    placeholder={t.auth.fullNamePlaceholder}
                     value={signup.full_name}
                     onChange={(event) =>
                       setSignup((current) => ({
@@ -283,14 +286,14 @@ export default function AuthGate({
                 <div className="grid gap-4 sm:grid-cols-2">
                   <div>
                     <label htmlFor="signup-username" className="text-sm font-medium text-ink">
-                      Username
+                      {t.auth.username}
                     </label>
                     <input
                       id="signup-username"
                       name="username"
                       type="text"
                       autoComplete="username"
-                      placeholder="yourname"
+                      placeholder={t.auth.usernamePlaceholder}
                       value={signup.username}
                       onChange={(event) =>
                         setSignup((current) => ({
@@ -304,14 +307,14 @@ export default function AuthGate({
                   </div>
                   <div>
                     <label htmlFor="signup-email" className="text-sm font-medium text-ink">
-                      Email
+                      {t.auth.email}
                     </label>
                     <input
                       id="signup-email"
                       name="email"
                       type="email"
                       autoComplete="email"
-                      placeholder="you@example.com"
+                      placeholder={t.auth.emailPlaceholder}
                       value={signup.email}
                       onChange={(event) =>
                         setSignup((current) => ({
@@ -327,14 +330,14 @@ export default function AuthGate({
 
                 <div>
                   <label htmlFor="signup-password" className="text-sm font-medium text-ink">
-                    Password
+                    {t.auth.password}
                   </label>
                   <input
                     id="signup-password"
                     name="password"
                     type="password"
                     autoComplete="new-password"
-                    placeholder="At least 8 characters"
+                    placeholder={t.auth.passwordHint}
                     minLength={8}
                     value={signup.password}
                     onChange={(event) =>
@@ -350,7 +353,7 @@ export default function AuthGate({
 
                 <button type="submit" disabled={busy} className={buttonClass}>
                   {busy ? <Spinner /> : null}
-                  {busy ? "Submitting…" : "Request access"}
+                  {busy ? t.auth.submitting : t.auth.requestAccess}
                 </button>
               </form>
             </section>
@@ -366,8 +369,7 @@ export default function AuthGate({
           </Card>
 
           <p className="mt-5 text-center text-xs leading-5 text-ink-subtle">
-            New accounts stay pending until the administrator approves the
-            Resend email sent to <span className="font-medium text-ink">belhaadam17@gmail.com</span>.
+            {t.auth.pendingFooter}
           </p>
         </div>
       </main>

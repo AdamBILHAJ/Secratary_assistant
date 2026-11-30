@@ -1,8 +1,10 @@
-# IT Department Automation App
+# SHIFT — Smart Hub for ISET Facilities & Timetables
 
-Full-stack starter for automating IT department workflows (document parsing,
-scheduling, inventory requests) with a **FastAPI** backend, **Next.js**
-frontend, **MongoDB Atlas** database, and **Google Gemini** for AI features.
+SHIFT (**S**mart **H**ub for **ISET** **F**acilities & **T**imetables) is the
+full-stack workspace for ISET Radès — IT Department workflows (document
+parsing, scheduling, inventory requests), built with a **FastAPI** backend,
+**Next.js** frontend, **MongoDB Atlas** database, and **Google Gemini** for AI
+features.
 
 ## Project layout
 
@@ -67,7 +69,7 @@ ADMIN_PASSWORD=choose-a-strong-password
 AUTH_SECRET=replace-with-a-long-random-string
 PUBLIC_API_URL=http://localhost:8000
 RESEND_API_KEY=re_your_resend_key
-# RESEND_FROM_EMAIL=ISET Radès IT Workspace <onboarding@resend.dev>
+# RESEND_FROM_EMAIL=SHIFT — Smart Hub for ISET Facilities & Timetables <onboarding@resend.dev>
 
 GEMINI_API_KEY=your_gemini_api_key_here
 GEMINI_MODEL=gemini-3.8-flash
@@ -120,7 +122,7 @@ and canonical documentation use `/api/health`:
 ```json
 {
   "status": "ok",
-  "service": "IT Department Automation API",
+  "service": "SHIFT — Smart Hub for ISET Facilities & Timetables",
   "version": "0.6.0",
   "timestamp": "2026-11-15T16:00:00+00:00",
   "uptime_seconds": 12.4,

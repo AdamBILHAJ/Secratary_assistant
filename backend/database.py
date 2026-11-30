@@ -1,4 +1,4 @@
-"""MongoDB Atlas connection setup for the IT Department Automation App.
+"""MongoDB Atlas connection setup for SHIFT.
 
 Uses PyMongo's native async API (``AsyncMongoClient``), which is the
 successor to the now-deprecated Motor driver. The client is created lazily

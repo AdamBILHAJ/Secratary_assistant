@@ -19,15 +19,17 @@ import {
   type AuthUser,
   type HealthResponse,
 } from "@/lib/api";
+import { LanguageSwitcher, useTranslation } from "@/lib/i18n";
 
 import AdminPanel from "./admin-panel";
 import AuthGate from "./auth-gate";
+import HelpGuide from "./help-guide";
 import ScheduleAssistant from "./schedule-assistant";
 import SyncAssistant from "./sync-assistant";
 import WordAssistant from "./word-assistant";
 import { Spinner, cn, focusRing } from "./ui";
 
-type WorkspaceView = "schedule" | "documents" | "sync" | "admin";
+type WorkspaceView = "schedule" | "documents" | "sync" | "help" | "admin";
 
 type ViewDefinition = {
   id: WorkspaceView;
@@ -36,30 +38,7 @@ type ViewDefinition = {
   description: string;
 };
 
-const BASE_VIEWS: ViewDefinition[] = [
-  {
-    id: "schedule",
-    label: "Schedules",
-    title: "Room & schedule assistant",
-    description:
-      "Check room availability, find free rooms, and read the timetable in plain language.",
-  },
-  {
-    id: "documents",
-    label: "Documents",
-    title: "Word document assistant",
-    description:
-      "Create a department document from a prompt, a class schedule, or an approved template.",
-  },
-  {
-    id: "sync",
-    label: "Timetable Sync",
-    title: "Timetable sync",
-    description:
-      "Upload a timetable PDF, review MongoDB and JSON cache status, and sync classes, rooms, and sessions.",
-  },
-];
-
+// Kept in technical English for the developer; only the Admin panel uses it.
 const ADMIN_VIEW: ViewDefinition = {
   id: "admin",
   label: "Admin",
@@ -72,31 +51,15 @@ type ServiceState = "checking" | "online" | "degraded" | "offline";
 
 const serviceStateStyles: Record<
   ServiceState,
-  { label: string; dot: string; text: string }
+  { dot: string; text: string }
 > = {
-  checking: {
-    label: "Checking services",
-    dot: "bg-ink-subtle",
-    text: "text-ink-muted",
-  },
-  online: {
-    label: "Services online",
-    dot: "bg-ok",
-    text: "text-ok",
-  },
-  degraded: {
-    label: "Database unavailable",
-    dot: "bg-warn",
-    text: "text-warn",
-  },
-  offline: {
-    label: "Services offline",
-    dot: "bg-bad",
-    text: "text-bad",
-  },
+  checking: { dot: "bg-ink-subtle", text: "text-ink-muted" },
+  online: { dot: "bg-ok", text: "text-ok" },
+  degraded: { dot: "bg-warn", text: "text-warn" },
+  offline: { dot: "bg-bad", text: "text-bad" },
 };
 
-function useServiceHealth() {
+function useServiceHealth(statusErrorMessage: string) {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -117,23 +80,16 @@ function useServiceHealth() {
 
         setHealth(body);
         if (!response.ok && body.status !== "degraded") {
-          setError("The service responded with an error. Try again in a moment.");
+          setError(statusErrorMessage);
         }
       } catch {
         if (controller.signal.aborted) return;
         setHealth(null);
-        setError(
-          "Can't reach the service. Check that the backend is running, then try again.",
-        );
+        setError(statusErrorMessage);
       } finally {
         if (!controller.signal.aborted) {
           setLoading(false);
-          setCheckedAt(
-            new Date().toLocaleTimeString([], {
-              hour: "2-digit",
-              minute: "2-digit",
-            }),
-          );
+          setCheckedAt(new Date().toISOString());
         }
       }
     };
@@ -141,7 +97,7 @@ function useServiceHealth() {
     void checkHealth();
 
     return () => controller.abort();
-  }, [reloadToken]);
+  }, [reloadToken, statusErrorMessage]);
 
   return {
     health,
@@ -169,6 +125,7 @@ function SystemStatus({
   checkedAt: string | null;
   onRefresh: () => void;
 }) {
+  const { locale, t } = useTranslation();
   const state: ServiceState = loading
     ? "checking"
     : health?.status === "ok"
@@ -178,6 +135,12 @@ function SystemStatus({
         : "offline";
   const meta = serviceStateStyles[state];
   const mongo = health?.dependencies.mongodb;
+  const checkedLabel = checkedAt
+    ? new Date(checkedAt).toLocaleTimeString(locale, {
+        hour: "2-digit",
+        minute: "2-digit",
+      })
+    : "—";
 
   return (
     <details className="group w-full sm:w-auto">
@@ -189,39 +152,47 @@ function SystemStatus({
       >
         <span className={cn("h-2 w-2 rounded-full", meta.dot)} aria-hidden />
         <span role="status" aria-live="polite" className={meta.text}>
-          {meta.label}
+          {t.status[state]}
         </span>
-        <span className="text-ink-subtle group-open:hidden">Details</span>
-        <span className="hidden text-ink-subtle group-open:inline">Close</span>
+        <span className="text-ink-subtle group-open:hidden">
+          {t.shell.details}
+        </span>
+        <span className="hidden text-ink-subtle group-open:inline">
+          {t.shell.close}
+        </span>
       </summary>
 
       <div className="mt-3 w-full rounded-xl border border-hairline bg-panel p-3 text-xs text-ink-muted sm:w-80">
         <dl className="space-y-2">
           <div className="flex justify-between gap-4">
-            <dt>API</dt>
+            <dt>{t.status.api}</dt>
             <dd className="text-ink">
-              {health ? "Responding" : error ? "Unavailable" : "—"}
+              {health
+                ? t.status.responding
+                : error
+                  ? t.status.unavailable
+                  : "—"}
             </dd>
           </div>
           <div className="flex justify-between gap-4">
-            <dt>Database</dt>
+            <dt>{t.status.database}</dt>
             <dd className="text-ink">
               {mongo
                 ? mongo.status === "connected"
-                  ? "Connected"
-                  : "Unavailable"
+                  ? t.status.connected
+                  : t.status.unavailable
                 : "—"}
             </dd>
           </div>
           {typeof mongo?.latency_ms === "number" ? (
             <div className="flex justify-between gap-4">
-              <dt>Database response</dt>
+              <dt>{t.status.databaseResponse}</dt>
               <dd className="text-ink tabular-nums">{mongo.latency_ms} ms</dd>
             </div>
           ) : null}
           <div className="flex justify-between gap-4">
-            <dt>Last checked</dt>
-            <dd className="text-ink tabular-nums">{checkedAt ?? "—"}</dd>
+            <dt>{t.status.lastChecked}</dt>
+            <dd className="text-ink tabular-nums">{checkedLabel}</dd>
           </div>
         </dl>
 
@@ -237,7 +208,7 @@ function SystemStatus({
           )}
         >
           {loading ? <Spinner /> : null}
-          {loading ? "Checking…" : "Refresh status"}
+          {loading ? t.status.checkingNow : t.status.refresh}
         </button>
       </div>
     </details>
@@ -264,13 +235,15 @@ function PageHeading({
 }
 
 function AuthLoading() {
+  const { t } = useTranslation();
+
   return (
     <div className="flex min-h-dvh flex-col bg-canvas">
       <header className="border-b border-chrome-border bg-chrome">
         <div className="mx-auto w-full max-w-6xl px-4 py-4 sm:px-6">
-          <p className="text-sm font-semibold tracking-tight text-ink">
-            Department Workspace
-          </p>
+          <p className="text-sm font-semibold tracking-tight text-ink">SHIFT</p>
+          <p className="text-xs text-ink-subtle">{t.shell.brandSubtitle}</p>
+          <p className="text-[11px] text-ink-subtle">{t.shell.department}</p>
         </div>
       </header>
       <main className="mx-auto flex w-full max-w-6xl flex-1 items-center justify-center px-4 sm:px-6">
@@ -280,7 +253,7 @@ function AuthLoading() {
           className="flex items-center gap-3 rounded-2xl border border-hairline bg-panel px-5 py-4 text-sm text-ink-muted shadow-sm"
         >
           <Spinner />
-          Checking your session…
+          {t.shell.checkingSession}
         </div>
       </main>
     </div>
@@ -311,22 +284,53 @@ function WorkspacePanel({
 }
 
 export default function Home() {
+  const { language, t } = useTranslation();
   const [view, setView] = useState<WorkspaceView>("schedule");
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authChecking, setAuthChecking] = useState(true);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const { health, error, loading, checkedAt, refresh } = useServiceHealth();
+  const { health, error, loading, checkedAt, refresh } = useServiceHealth(
+    t.status.error,
+  );
 
+  const baseViews: ViewDefinition[] = [
+    {
+      id: "schedule",
+      label: t.nav.schedule,
+      title: t.nav.scheduleTitle,
+      description: t.nav.scheduleDescription,
+    },
+    {
+      id: "documents",
+      label: t.nav.documents,
+      title: t.nav.documentsTitle,
+      description: t.nav.documentsDescription,
+    },
+    {
+      id: "sync",
+      label: t.nav.timetable,
+      title: t.nav.timetableTitle,
+      description: t.nav.timetableDescription,
+    },
+    {
+      id: "help",
+      label: t.nav.help,
+      title: t.nav.helpTitle,
+      description: t.nav.helpDescription,
+    },
+  ];
   const views = [
-    ...BASE_VIEWS,
+    ...baseViews,
     ...(user?.role === "admin" ? [ADMIN_VIEW] : []),
   ];
   const effectiveView =
     user?.role !== "admin" && view === "admin" ? "schedule" : view;
-  const activeView = views.find((item) => item.id === effectiveView) ?? BASE_VIEWS[0];
+  const activeView = views.find((item) => item.id === effectiveView) ?? baseViews[0];
+  const viewFor = (id: WorkspaceView) =>
+    views.find((item) => item.id === id) ?? baseViews[0];
 
   useEffect(() => {
-    document.title = `${activeView.title} · Department Workspace`;
+    document.title = `${activeView.title} · SHIFT — Smart Hub for ISET Facilities & Timetables`;
   }, [activeView.title]);
 
   useEffect(() => {
@@ -381,11 +385,13 @@ export default function Home() {
     event: KeyboardEvent<HTMLButtonElement>,
     index: number,
   ) => {
+    const forwardKey = language === "ar" ? "ArrowLeft" : "ArrowRight";
+    const backwardKey = language === "ar" ? "ArrowRight" : "ArrowLeft";
     let nextIndex: number | null = null;
 
-    if (event.key === "ArrowRight") {
+    if (event.key === forwardKey) {
       nextIndex = (index + 1) % views.length;
-    } else if (event.key === "ArrowLeft") {
+    } else if (event.key === backwardKey) {
       nextIndex = (index - 1 + views.length) % views.length;
     } else if (event.key === "Home") {
       nextIndex = 0;
@@ -406,7 +412,7 @@ export default function Home() {
   return (
     <div className="flex min-h-dvh flex-col bg-canvas">
       <header className="sticky top-0 z-20 border-b border-chrome-border bg-chrome">
-        <div className="mx-auto flex w-full max-w-6xl items-center gap-3 px-4 py-3 sm:px-6">
+        <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center gap-3 px-4 py-3 sm:flex-nowrap sm:px-6">
           <div
             aria-hidden
             className="flex h-9 w-9 items-center justify-center rounded-xl bg-brand-soft text-brand"
@@ -432,19 +438,25 @@ export default function Home() {
           </div>
           <div className="min-w-0">
             <p className="truncate text-sm font-semibold tracking-tight text-ink">
-              Department Workspace
+              SHIFT
             </p>
             <p className="truncate text-xs text-ink-subtle">
-              Schedules, documents, and requests
+              {t.shell.brandSubtitle}
+            </p>
+            <p className="truncate text-[11px] text-ink-subtle">
+              {t.shell.department}
             </p>
           </div>
-          <div className="ml-auto flex items-center gap-2">
-            <div className="hidden text-right sm:block">
+          <div className="ms-auto flex items-center gap-2">
+            <LanguageSwitcher />
+            <div className="hidden text-end sm:block">
               <p className="max-w-40 truncate text-xs font-medium text-ink">
                 {user.full_name || user.username}
               </p>
               <p className="text-[11px] text-ink-subtle">
-                {user.role === "admin" ? "Administrator" : "Member"}
+                {user.role === "admin"
+                  ? t.shell.administrator
+                  : t.shell.member}
               </p>
             </div>
             <button
@@ -456,15 +468,15 @@ export default function Home() {
                 focusRing,
               )}
             >
-              Sign out
+              {t.shell.signOut}
             </button>
           </div>
         </div>
 
-        <nav aria-label="Workspace sections" className="bg-chrome">
+        <nav aria-label={t.shell.workspaceSections} className="bg-chrome">
           <div
             role="tablist"
-            aria-label="Workspace sections"
+            aria-label={t.shell.workspaceSections}
             className="mx-auto flex w-full max-w-6xl gap-1 overflow-x-auto px-4 sm:px-6"
           >
             {views.map((item, index) => {
@@ -506,8 +518,8 @@ export default function Home() {
           labelledBy="tab-schedule"
         >
           <PageHeading
-            title={BASE_VIEWS[0].title}
-            description={BASE_VIEWS[0].description}
+            title={viewFor("schedule").title}
+            description={viewFor("schedule").description}
           />
           <ScheduleAssistant />
         </WorkspacePanel>
@@ -518,8 +530,8 @@ export default function Home() {
           labelledBy="tab-documents"
         >
           <PageHeading
-            title={BASE_VIEWS[1].title}
-            description={BASE_VIEWS[1].description}
+            title={viewFor("documents").title}
+            description={viewFor("documents").description}
           />
           <WordAssistant />
         </WorkspacePanel>
@@ -530,10 +542,22 @@ export default function Home() {
           labelledBy="tab-sync"
         >
           <PageHeading
-            title={BASE_VIEWS[2].title}
-            description={BASE_VIEWS[2].description}
+            title={viewFor("sync").title}
+            description={viewFor("sync").description}
           />
           <SyncAssistant />
+        </WorkspacePanel>
+
+        <WorkspacePanel
+          id="panel-help"
+          active={effectiveView === "help"}
+          labelledBy="tab-help"
+        >
+          <PageHeading
+            title={viewFor("help").title}
+            description={viewFor("help").description}
+          />
+          <HelpGuide />
         </WorkspacePanel>
 
         {user.role === "admin" ? (
@@ -553,7 +577,12 @@ export default function Home() {
 
       <footer className="border-t border-chrome-border bg-chrome">
         <div className="mx-auto flex w-full max-w-6xl flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-          <p className="text-xs text-ink-subtle">Department Workspace</p>
+          <div>
+            <p className="text-xs font-medium text-ink">SHIFT</p>
+            <p className="text-[11px] text-ink-subtle">
+              {t.shell.brandSubtitle} · {t.shell.department}
+            </p>
+          </div>
           <SystemStatus
             health={health}
             error={error}

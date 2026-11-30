@@ -1,5 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
+
+import { LanguageProvider } from "@/lib/i18n";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -13,9 +15,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Department Workspace",
-  description:
-    "Schedules, documents, and department requests in one quiet workspace.",
+  title: "SHIFT — Smart Hub for ISET Facilities & Timetables",
+  description: "SHIFT — Smart Hub for ISET Facilities & Timetables",
 };
 
 export const viewport: Viewport = {
@@ -26,10 +27,12 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
       lang="en"
+      dir="ltr"
+      suppressHydrationWarning
       className={`${geistSans.variable} ${geistMono.variable} h-full bg-white antialiased`}
     >
       <body className="flex min-h-full flex-col bg-white text-ink">
-        {children}
+        <LanguageProvider>{children}</LanguageProvider>
       </body>
     </html>
   );

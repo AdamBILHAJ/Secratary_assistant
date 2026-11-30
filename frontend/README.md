@@ -1,6 +1,7 @@
-# Frontend — IT Department Automation
+# Frontend — SHIFT
 
-Next.js 16 (App Router, TypeScript, Tailwind CSS) dashboard for the API.
+Next.js 16 (App Router, TypeScript, Tailwind CSS) dashboard for SHIFT — Smart
+Hub for ISET Facilities & Timetables.
 
 ```bash
 npm install

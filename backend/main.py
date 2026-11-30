@@ -1,4 +1,4 @@
-"""FastAPI entry point for the IT Department Automation App."""
+"""FastAPI entry point for SHIFT (Smart Hub for ISET Facilities & Timetables)."""
 
 from __future__ import annotations
 
@@ -7,12 +7,17 @@ import os
 import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 
+from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from database import close_database, ping_database
+# Load backend/.env before any module reads ADMIN_USERNAME / ADMIN_PASSWORD.
+load_dotenv(Path(__file__).resolve().parent / ".env")
+
+from database import close_database, ping_database  # noqa: E402
 from routes import admin, auth, classrooms, documents, schedules
 from services.auth_service import seed_admin_user
 from services.schedule_store import refresh_snapshot_from_mongo
@@ -23,7 +28,9 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-APP_NAME = "IT Department Automation API"
+APP_NAME = "SHIFT"
+APP_TAGLINE = "Smart Hub for ISET Facilities & Timetables"
+APP_BRAND = f"{APP_NAME} — {APP_TAGLINE}"
 APP_VERSION = "0.6.0"
 STARTED_AT = time.time()
 
@@ -55,12 +62,14 @@ async def lifespan(_: FastAPI):
     if result["status"] == "connected":
         try:
             seeded = await seed_admin_user()
-            if seeded["status"] != "skipped":
+            if seeded["status"] == "skipped":
+                logger.info("Admin seeding skipped: %s", seeded["reason"])
+            elif seeded["status"] == "exists":
+                logger.debug("Admin account %r already active", seeded["username"])
+            else:
                 logger.info(
                     "Admin account %r is %s", seeded["username"], seeded["status"]
                 )
-            else:
-                logger.info("Admin seeding skipped: %s", seeded["reason"])
         except Exception as exc:
             logger.warning("Admin seeding skipped: %s", exc)
 
@@ -79,9 +88,9 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(
-    title=APP_NAME,
+    title=APP_BRAND,
     version=APP_VERSION,
-    description="REST API for the IT Department Automation App.",
+    description=f"REST API for {APP_BRAND}.",
     lifespan=lifespan,
 )
 
@@ -111,7 +120,7 @@ app.add_api_route(
 @app.get("/", include_in_schema=False)
 async def root() -> dict[str, str]:
     return {
-        "service": APP_NAME,
+        "service": APP_BRAND,
         "docs": "/docs",
         "health": "/api/health",
         "auth_signup": "/api/auth/signup",
@@ -137,7 +146,7 @@ async def health_check() -> JSONResponse:
         status_code=200 if is_healthy else 503,
         content={
             "status": "ok" if is_healthy else "degraded",
-            "service": APP_NAME,
+            "service": APP_BRAND,
             "version": APP_VERSION,
             "timestamp": datetime.now(UTC).isoformat(),
             "uptime_seconds": round(time.time() - STARTED_AT, 1),

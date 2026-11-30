@@ -43,7 +43,9 @@ PBKDF2_ITERATIONS = 200_000
 
 DEFAULT_ADMIN_USERNAME = "volk"
 DEFAULT_SESSION_SECRET = "dev-only-change-me"
-DEFAULT_FROM_EMAIL = "ISET Radès IT Workspace <onboarding@resend.dev>"
+DEFAULT_FROM_EMAIL = (
+    "SHIFT — Smart Hub for ISET Facilities & Timetables <onboarding@resend.dev>"
+)
 
 
 def _clean(value: Any) -> str:
@@ -220,12 +222,12 @@ async def require_admin(user: dict[str, Any] = Depends(get_current_user)) -> dic
     return user
 
 
-async def seed_admin_user() -> dict[str, Any]:
+async def seed_admin_user(*, force: bool = False) -> dict[str, Any]:
     """Idempotently seed the active admin named by ``ADMIN_USERNAME``.
 
     Seeding is skipped entirely unless ``ADMIN_PASSWORD`` is explicitly set to
-    a non-empty value. Existing users with the same username are promoted so
-    restarts stay safe and predictable.
+    a non-empty value. An existing account keeps its password hash on normal
+    startup; pass ``force=True`` when the configured password must be applied.
     """
     username = admin_username()
     password = _clean(os.getenv("ADMIN_PASSWORD", ""))
@@ -239,6 +241,34 @@ async def seed_admin_user() -> dict[str, Any]:
     collection = users_collection()
     existing = await collection.find_one({"username": username})
     now = _utcnow()
+    approval_fields = {
+        "approval_token_hash": "",
+        "approval_token_expires_at": "",
+        "approval_token_created_at": "",
+    }
+
+    if existing and not force:
+        required = {"role": "admin", "status": "active"}
+        needs_update = any(
+            existing.get(field) != value for field, value in required.items()
+        ) or any(field in existing for field in approval_fields)
+        if needs_update:
+            await collection.update_one(
+                {"_id": existing.get("_id", username)},
+                {
+                    "$set": {**required, "updated_at": now},
+                    "$unset": approval_fields,
+                },
+            )
+            status = "updated"
+        else:
+            status = "exists"
+        return {
+            "status": status,
+            "username": username,
+            "password_updated": False,
+        }
+
     await collection.update_one(
         {"username": username},
         {
@@ -251,17 +281,14 @@ async def seed_admin_user() -> dict[str, Any]:
                 "updated_at": now,
             },
             "$setOnInsert": {"created_at": now},
-            "$unset": {
-                "approval_token_hash": "",
-                "approval_token_expires_at": "",
-                "approval_token_created_at": "",
-            },
+            "$unset": approval_fields,
         },
         upsert=True,
     )
     return {
         "status": "updated" if existing else "seeded",
         "username": username,
+        "password_updated": True,
     }
 
 
