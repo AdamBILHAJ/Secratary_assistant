@@ -45,7 +45,7 @@ class DocumentGenerateRequest(BaseModel):
     remain supported for backwards compatibility with Part 3 clients.
     """
 
-    doc_type: Literal["word", "excel"] = Field(
+    doc_type: Literal["word", "pptx", "xlsx"] = Field(
         default="word",
         description="Document type. Word is implemented; Excel is not available yet.",
         examples=["word"],

@@ -349,6 +349,7 @@ def list_blueprints() -> list[dict[str, Any]]:
                     stat.st_mtime, tz=UTC
                 ).isoformat(),
                 "structure": structure,
+                "format": "docx",
             }
         )
 
