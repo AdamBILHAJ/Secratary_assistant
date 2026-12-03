@@ -1,5 +1,10 @@
+const configuredApiUrl = process.env.NEXT_PUBLIC_API_URL?.trim();
+
+// Production deployments use the same-origin Vercel rewrite for /api/*, so the
+// frontend keeps working without a separately hosted backend URL.
 export const API_URL = (
-  process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"
+  configuredApiUrl ||
+  (process.env.NODE_ENV === "production" ? "" : "http://localhost:8000")
 ).replace(/\/$/, "");
 
 export const AUTH_TOKEN_KEY = "it-workspace-session-token";
@@ -49,6 +54,23 @@ export type SignupInput = {
   password: string;
 };
 
+export type SignupConflictField = "username" | "email";
+export type SignupConflictStatus = "active" | "pending" | "rejected";
+export type SignupConflict = {
+  field: SignupConflictField;
+  status: SignupConflictStatus;
+};
+
+export class SignupConflictError extends Error {
+  readonly conflicts: SignupConflict[];
+
+  constructor(message: string, conflicts: SignupConflict[]) {
+    super(message);
+    this.name = "SignupConflictError";
+    this.conflicts = conflicts;
+  }
+}
+
 export type AdminOverview = {
   service: {
     name: string;
@@ -96,7 +118,7 @@ export type TimetableSyncCounts = {
 };
 
 export type SnapshotCacheStatus = {
-  status: "ready" | "missing" | "invalid";
+  status: "ready" | "missing" | "invalid" | "stale";
   path: string;
   exists: boolean;
   synced_at: string | null;
@@ -161,6 +183,10 @@ export type BlueprintStructure = {
   table_count: number;
 };
 
+export type BlueprintFormat = "docx" | "pptx" | "xlsx";
+
+export type DocumentFormat = "word" | "pptx" | "xlsx";
+
 export type BlueprintSummary = {
   id: string;
   name: string;
@@ -169,6 +195,8 @@ export type BlueprintSummary = {
   description: string;
   source: string;
   location: string;
+  storage?: string;
+  format: BlueprintFormat;
   size_bytes: number;
   modified_at: string;
   structure: BlueprintStructure;
@@ -178,22 +206,42 @@ export type BlueprintListResponse = {
   count: number;
   allowlisted: boolean;
   blueprints: BlueprintSummary[];
+  storage?: string;
   upload_directory: string;
 };
 
-export type GenerateWordInput = {
+export type BlueprintUploadResponse = {
+  status: string;
+  id: string;
+  name: string;
+  filename: string;
+  title: string;
+  description: string;
+  location: string;
+  format: BlueprintFormat;
+  size_bytes: number;
+  overwritten: boolean;
+};
+
+export type GenerateDocumentInput = {
+  doc_type?: DocumentFormat;
   prompt: string;
   target_class?: string;
   blueprint_id?: string;
   output_name?: string;
 };
 
-export type GeneratedWordDocument = {
+export type GenerateWordInput = GenerateDocumentInput;
+
+export type GeneratedDocument = {
   blob: Blob;
   filename: string;
   summary: string;
   explanation: string;
+  docType: string;
 };
+
+export type GeneratedWordDocument = GeneratedDocument;
 
 async function errorMessage(response: Response): Promise<string> {
   const fallback = `Request failed with HTTP ${response.status}`;
@@ -211,6 +259,69 @@ async function errorMessage(response: Response): Promise<string> {
     return text;
   } catch {
     return fallback;
+  }
+}
+
+const SIGNUP_CONFLICT_FIELDS: ReadonlySet<string> = new Set([
+  "username",
+  "email",
+]);
+const SIGNUP_CONFLICT_STATUSES: ReadonlySet<string> = new Set([
+  "active",
+  "pending",
+  "rejected",
+]);
+
+function parseSignupConflicts(value: unknown): SignupConflict[] {
+  if (!Array.isArray(value)) return [];
+  const conflicts: SignupConflict[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const record = item as Record<string, unknown>;
+    const field = record.field;
+    const status = record.status;
+    if (
+      typeof field === "string" &&
+      typeof status === "string" &&
+      SIGNUP_CONFLICT_FIELDS.has(field) &&
+      SIGNUP_CONFLICT_STATUSES.has(status)
+    ) {
+      conflicts.push({
+        field: field as SignupConflictField,
+        status: status as SignupConflictStatus,
+      });
+    }
+  }
+  return conflicts;
+}
+
+async function signupConflict(response: Response): Promise<SignupConflictError> {
+  const fallback = `Request failed with HTTP ${response.status}`;
+  try {
+    const text = (await response.text()).trim();
+    if (!text) return new SignupConflictError(fallback, []);
+    try {
+      const body = JSON.parse(text) as { detail?: unknown };
+      if (typeof body.detail === "string" && body.detail.trim()) {
+        return new SignupConflictError(body.detail, []);
+      }
+      if (body.detail && typeof body.detail === "object") {
+        const detail = body.detail as Record<string, unknown>;
+        const message =
+          typeof detail.message === "string" && detail.message.trim()
+            ? detail.message
+            : fallback;
+        return new SignupConflictError(
+          message,
+          parseSignupConflicts(detail.conflicts),
+        );
+      }
+    } catch {
+      // Plain-text error body.
+    }
+    return new SignupConflictError(text, []);
+  } catch {
+    return new SignupConflictError(fallback, []);
   }
 }
 
@@ -282,11 +393,36 @@ function filenameFromDisposition(
 export async function fetchBlueprints(
   signal?: AbortSignal,
 ): Promise<BlueprintListResponse> {
-  const response = await apiFetch("/api/documents/blueprints", { signal });
+  const response = await apiFetch("/api/blueprints", { signal });
   if (!response.ok) {
     throw new Error(await errorMessage(response));
   }
   return (await response.json()) as BlueprintListResponse;
+}
+
+export async function uploadBlueprint(
+  file: File,
+  overwrite = false,
+): Promise<BlueprintUploadResponse> {
+  const body = new FormData();
+  body.append("file", file);
+  const response = await apiFetch(
+    `/api/blueprints${overwrite ? "?overwrite=true" : ""}`,
+    { method: "POST", body },
+  );
+  if (!response.ok) {
+    throw new Error(await errorMessage(response));
+  }
+  return (await response.json()) as BlueprintUploadResponse;
+}
+
+export async function deleteBlueprint(id: string): Promise<void> {
+  const response = await apiFetch(`/api/blueprints/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+  if (!response.ok) {
+    throw new Error(await errorMessage(response));
+  }
 }
 
 export async function fetchTimetableSyncStatus(
@@ -395,18 +531,26 @@ export async function askSchedule(
   return (await response.json()) as ScheduleAskResponse;
 }
 
-export async function generateWordDocument(
-  input: GenerateWordInput,
+const DEFAULT_FILENAMES: Record<DocumentFormat, string> = {
+  word: "document.docx",
+  pptx: "presentation.pptx",
+  xlsx: "workbook.xlsx",
+};
+
+export async function generateDocument(
+  input: GenerateDocumentInput,
   signal?: AbortSignal,
-): Promise<GeneratedWordDocument> {
+): Promise<GeneratedDocument> {
+  const docType = input.doc_type ?? "word";
   const response = await apiFetch("/api/documents/generate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      doc_type: "word",
+      doc_type: docType,
       prompt: input.prompt,
       target_class: input.target_class || null,
-      blueprint_id: input.blueprint_id || null,
+      blueprint_id:
+        docType === "word" ? input.blueprint_id || null : null,
       output_name: input.output_name || null,
     }),
     signal,
@@ -420,10 +564,18 @@ export async function generateWordDocument(
   const disposition = response.headers.get("Content-Disposition");
   return {
     blob,
-    filename: filenameFromDisposition(disposition, "document.docx"),
+    filename: filenameFromDisposition(disposition, DEFAULT_FILENAMES[docType]),
     summary: decodeHeader(response.headers.get("X-Doc-Summary")),
     explanation: decodeHeader(response.headers.get("X-Doc-Explanation")),
+    docType: response.headers.get("X-Doc-Type") || docType,
   };
+}
+
+export async function generateWordDocument(
+  input: GenerateWordInput,
+  signal?: AbortSignal,
+): Promise<GeneratedWordDocument> {
+  return generateDocument({ ...input, doc_type: "word" }, signal);
 }
 
 export async function signUp(input: SignupInput): Promise<SignupResponse> {
@@ -434,6 +586,9 @@ export async function signUp(input: SignupInput): Promise<SignupResponse> {
     cache: "no-store",
   });
   if (!response.ok) {
+    if (response.status === 409) {
+      throw await signupConflict(response);
+    }
     throw new Error(await errorMessage(response));
   }
   return (await response.json()) as SignupResponse;

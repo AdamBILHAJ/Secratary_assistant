@@ -79,7 +79,7 @@ class SyncCounts(BaseModel):
 
 
 class SnapshotStatus(BaseModel):
-    status: Literal["ready", "missing", "invalid"]
+    status: Literal["ready", "missing", "invalid", "stale"]
     path: str
     exists: bool
     synced_at: str | None = None

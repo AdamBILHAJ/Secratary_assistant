@@ -18,21 +18,25 @@ secratary_app/
 │   │   ├── admin.py               # Admin-only status and refresh
 │   │   ├── schedules.py           # PDF upload sync + snapshot status
 │   │   ├── classrooms.py          # Availability + AI recommendation
-│   │   └── documents.py           # Word blueprints + .docx generation
+│   │   ├── blueprints.py          # Durable blueprint list/upload/download/delete
+│   │   └── documents.py           # Word/PowerPoint/Excel generation
 │   ├── services/
 │   │   ├── auth_service.py        # Admin seeding, sessions, Resend approval
 │   │   ├── timetable_parser.py    # pdfplumber geometry-based parser
-│   │   ├── schedule_store.py      # Schedule upsert + JSON snapshot cache
+│   │   ├── schedule_store.py      # Schedule upsert + ephemeral JSON cache
 │   │   ├── classroom_availability.py
+│   │   ├── blueprint_service.py   # MongoDB blueprint bytes + /tmp materialization
 │   │   ├── doc_generator.py       # python-docx blueprint editing/building
+│   │   ├── structured_builders.py # python-pptx / openpyxl generation
 │   │   └── gemini_service.py      # Gemini calls + local fallbacks
-│   ├── blueprints/                # Custom uploaded .docx templates
+│   ├── blueprints/                # Bundled .docx templates + registry
 │   ├── requirements.txt
 │   ├── .env.example
 │   └── .env                       # local only, git-ignored
+├── api/index.py                   # Optional standalone ASGI entrypoint
+├── vercel.json                    # Vercel Services routing (frontend + backend)
 ├── frontend/                      # Next.js (App Router, TypeScript, Tailwind)
-│   └── .env.local                 # NEXT_PUBLIC_API_URL
-├── runtime/cache/                 # Gitignored local JSON snapshot
+│   └── .env.local                 # NEXT_PUBLIC_API_URL (omit on Vercel)
 └── README.md
 ```
 
@@ -78,8 +82,11 @@ GEMINI_TIMEOUT_SECONDS=20
 # Upload PDFs through POST /api/schedules/sync; no PDF is bundled with the app.
 # Optional local path for CLI parsing only.
 # TIMETABLE_PDF_PATH=/path/to/timetable.pdf
-# Gitignored MongoDB-to-JSON snapshot used by schedule queries.
-# SCHEDULE_SNAPSHOT_PATH=/path/to/runtime/cache/schedule_snapshot.json
+# Ephemeral MongoDB-to-JSON snapshot used by schedule queries. The default is
+# /tmp/shift/schedule_snapshot.json (relative overrides are anchored under /tmp).
+# SCHEDULE_SNAPSHOT_PATH=/tmp/shift/schedule_snapshot.json
+# Rebuild the snapshot when it is older than this many seconds (0 disables TTL).
+SCHEDULE_SNAPSHOT_TTL_SECONDS=300
 AUTO_REFRESH_SCHEDULE_SNAPSHOT=false
 
 # Optional: used by the capacity_needed check.
@@ -200,8 +207,9 @@ For example, the lab entry `L1-TI-1` on `lundi 13:30-16:45` parses as:
 ### 2.2 Store / upsert the schedules in MongoDB
 
 The same upload call writes one document per course entry to the `schedules`
-collection and atomically refreshes the gitignored JSON snapshot at
-`runtime/cache/schedule_snapshot.json`. It is idempotent:
+collection and atomically refreshes an ephemeral JSON snapshot at
+`/tmp/shift/schedule_snapshot.json` (override with `SCHEDULE_SNAPSHOT_PATH`).
+It is idempotent:
 
 - entries are keyed by a deterministic `entry_key` and replaced on every sync;
 - rows belonging to the same `source_file` that are no longer in the PDF are
@@ -209,7 +217,13 @@ collection and atomically refreshes the gitignored JSON snapshot at
 - indexes are created on `entry_key` (unique), `day + slots + week`, `room`,
   and `class_name + day`;
 - schedule answers and catalog lookups read the local JSON snapshot first and
-  rebuild it from MongoDB when it is missing or invalid.
+  transparently rebuild it from MongoDB when it is missing, unreadable, or
+  older than `SCHEDULE_SNAPSHOT_TTL_SECONDS` (default 300s; `0` disables the
+  TTL).
+
+The snapshot is a cache, never the source of truth. `backend/` and the rest of
+the deployment bundle are treated as read-only; `/tmp` is the only writable
+location on Vercel and is specific to each warm instance.
 
 The exported snapshot is available as JSON:
 
@@ -436,16 +450,22 @@ note and signature blocks are only rendered when present, so unrelated
 standalone documents never receive a forced `Radès, le ...` line.
 
 Blueprints are restricted to an explicit allowlist: two bundled `Liste des
-Besoins` templates plus templates registered through the upload endpoint
-(`backend/blueprints/registry.json`). A blueprint reference outside that
-allowlist is rejected, and any route that points to a missing/non-allowlisted
-id is hard-gated to `create_new`. Templates are opened in memory, so originals
-are never modified.
+Besoins` templates shipped in `backend/blueprints/`, plus custom templates
+stored durably in the MongoDB `blueprints` collection. A blueprint reference
+outside that allowlist is rejected, and any route that points to a
+missing/non-allowlisted id is hard-gated to `create_new`. Templates are opened
+in memory or materialized briefly under `/tmp`, so originals are never
+modified.
 
-### 3.1 List allowlisted `.docx` blueprints
+Custom uploads survive cold starts, redeploys and multiple Vercel instances
+because MongoDB stores the binary payload plus metadata. The filesystem is only
+used while a generator needs a real path; the temporary file is removed in a
+`finally` block afterwards.
+
+### 3.1 List durable and bundled blueprints
 
 ```bash
-curl http://localhost:8000/api/documents/blueprints
+curl http://localhost:8000/api/blueprints
 ```
 
 ```json
@@ -454,13 +474,15 @@ curl http://localhost:8000/api/documents/blueprints
   "allowlisted": true,
   "blueprints": [
     {
-      "id": "liste-besoins-2024",
+      "id": "custom-liste-des-besoins-2024",
       "name": "Liste des Besoins 2024",
       "filename": "Liste des Besoins 2024.docx",
       "title": "Liste des Besoins 2024",
-      "description": "Modèle historique de liste des besoins ...",
-      "source": "builtin",
-      "location": "project_root",
+      "description": "Modèle importé et stocké dans MongoDB.",
+      "source": "uploaded",
+      "location": "mongodb",
+      "storage": "mongodb",
+      "format": "docx",
       "size_bytes": 48633,
       "modified_at": "2026-11-14T19:55:01+00:00",
       "structure": {
@@ -471,7 +493,7 @@ curl http://localhost:8000/api/documents/blueprints
             "header": ["N°", "Désignation", "Quantité"],
             "row_count": 6,
             "column_count": 3,
-            "kind": "department_list"
+            "kind": "table"
           }
         ],
         "paragraph_count": 12,
@@ -479,25 +501,36 @@ curl http://localhost:8000/api/documents/blueprints
       }
     }
   ],
-  "upload_directory": "backend/blueprints"
+  "storage": "mongodb+filesystem",
+  "upload_directory": "mongodb:blueprints"
 }
 ```
 
-### 3.2 Upload a custom blueprint
+The legacy Word-only allowlist remains available at
+`GET /api/documents/blueprints`.
 
-Only `.docx` files are accepted; anything else returns `400`. Files are saved
-to `backend/blueprints/` and explicitly registered in the allowlist. Use
-`?overwrite=true` to replace an existing file with the same name; otherwise a
-numbered filename is chosen.
+### 3.2 Upload, download and delete a custom blueprint
+
+`POST /api/blueprints/upload` accepts `.docx`, `.pptx`, and `.xlsx`. Anything
+else (or an unreadable/empty file) returns `400`; a MongoDB outage returns
+`503`. Use `?overwrite=true` to replace an existing template with the same
+filename; otherwise a numbered filename is chosen.
 
 ```bash
-curl -X POST http://localhost:8000/api/documents/blueprints/upload \
+curl -X POST http://localhost:8000/api/blueprints/upload \
   -F "file=@/path/to/Custom Template.docx"
+
+curl -OJ http://localhost:8000/api/blueprints/<blueprint_id>/download
+curl -X DELETE http://localhost:8000/api/blueprints/<blueprint_id>
 ```
 
-### 3.3 Generate a Word document
+Bundled templates are read-only, so deleting one returns `404`.
 
-Free-form prompt; the router chooses the mode automatically:
+### 3.3 Generate a document
+
+`POST /api/documents/generate` supports `doc_type: "word"`, `"pptx"`, and
+`"xlsx"` (`"excel"` is accepted as an alias for `"xlsx"`). Free-form prompt;
+the router chooses the mode automatically for Word:
 
 ```bash
 curl -X POST http://localhost:8000/api/documents/generate \
@@ -534,12 +567,37 @@ curl -X POST http://localhost:8000/api/documents/generate \
   --output "Emploi du temps L1-TI-1.docx"
 ```
 
+PowerPoint and Excel are generated from validated plans (Gemini when
+available, deterministic fallback otherwise):
+
+```bash
+curl -X POST http://localhost:8000/api/documents/generate \
+  -H "Content-Type: application/json" \
+  -d '{
+    "doc_type": "pptx",
+    "prompt": "Create a 6-slide overview of the L1-TI timetable.",
+    "target_class": "L1-TI-1",
+    "output_name": "L1-TI overview.pptx"
+  }' \
+  --output "L1-TI overview.pptx"
+
+curl -X POST http://localhost:8000/api/documents/generate \
+  -H "Content-Type: application/json" \
+  -d '{
+    "doc_type": "xlsx",
+    "prompt": "Build a room-usage workbook with one sheet per class.",
+    "output_name": "Room usage.xlsx"
+  }' \
+  --output "Room usage.xlsx"
+```
+
 The legacy fields `subject`, `instructions`, `blueprint_name` and `output_name`
 are still accepted. `blueprint_name` resolves only against the allowlist.
 `target_class` only triggers a read-only MongoDB `schedules` lookup — stored
-schedules are never modified.
+schedules are never modified. Word generation requires a `.docx` blueprint;
+PowerPoint/Excel requests generate a new file and ignore `blueprint_id`.
 
-The response is a downloadable `.docx`:
+The Word response is a downloadable `.docx`:
 
 ```text
 Content-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document
@@ -557,9 +615,10 @@ X-Doc-Explanation: <percent-encoded UTF-8 routing explanation>
 
 | Status | Meaning |
 | --- | --- |
-| `400` | Excel requested, invalid/empty upload, unreadable blueprint, or explicit non-allowlisted blueprint |
-| `404` | Explicit allowlisted blueprint file is missing |
-| `503` | MongoDB is unavailable for `target_class`, or the router failed |
+| `400` | Invalid/empty upload, unreadable blueprint, non-allowlisted blueprint, or Word generation given a non-`.docx` blueprint |
+| `404` | Explicit allowlisted blueprint is missing |
+| `500` | Structured document rendering produced an empty/failed file |
+| `503` | MongoDB is unavailable for blueprints or `target_class`, or the planner/router failed |
 
 Without `GEMINI_API_KEY`, or if every Gemini attempt fails, routing and planning
 continue with a deterministic local fallback. The `X-AI-Source` response header
@@ -586,6 +645,10 @@ npm install
 NEXT_PUBLIC_API_URL=http://localhost:8000
 ```
 
+On Vercel, leave `NEXT_PUBLIC_API_URL` unset. The frontend then uses
+same-origin requests and `/api/*` is rewritten to the FastAPI service, so no
+separate backend URL is needed.
+
 Start the dev server:
 
 ```bash
@@ -593,11 +656,51 @@ npm run dev
 ```
 
 Open <http://localhost:3000>; the dashboard shows the live API + Atlas status
-from `GET /api/health`, plus a **Word Document Assistant** section. Enter a
-free-form prompt, pick an optional allowlisted template override and optional
-`target_class`, then download the generated `.docx`. The interface intentionally
-does not display routing/mode badges; it only shows a concise summary and the
-download link.
+from `GET /api/health`, plus a **Document Assistant** section. Choose Word,
+PowerPoint or Excel, enter a free-form prompt, and optionally pick a saved
+Word style or `target_class`. Use the upload control to add a
+`.docx`/`.pptx`/`.xlsx` blueprint and the delete control to remove a saved
+(non-bundled) style. The interface intentionally does not display routing/mode
+badges; it only shows a concise summary and the download link.
+
+## 5. Deploy on Vercel
+
+The root `vercel.json` uses [Vercel Services](https://vercel.com/docs/services)
+to deploy both apps from one repository:
+
+- `frontend/` is built with Next.js and owns `/`.
+- `backend/` is built with the FastAPI runtime from `main:app` and owns
+  `/api` and `/api/*`.
+- `api/index.py` is an optional standalone ASGI entrypoint that adds `backend/`
+  to `sys.path` from the file location, so imports never depend on a writable
+  working directory.
+- No service bindings are required. The frontend is a client-side app, so
+  browser requests to `/api/*` use the public rewrite above. A `service`
+  binding is only needed if Next.js server-side code later calls the backend
+  directly; bindings are not available to browser code or at build time.
+
+Set these environment variables in the Vercel project (Production and Preview):
+
+```dotenv
+MONGODB_URI=mongodb+srv://...
+MONGODB_DB=it_automation
+GEMINI_API_KEY=...
+AUTH_SECRET=...
+CORS_ORIGINS=https://<your-project>.vercel.app
+PUBLIC_API_URL=https://<your-project>.vercel.app
+```
+
+The deployment filesystem is read-only except for `/tmp`, which is ephemeral
+and per-instance. Consequently:
+
+- the schedule snapshot defaults to `/tmp/shift/schedule_snapshot.json` and is
+  rebuilt from MongoDB whenever it is missing, unreadable, or stale;
+- uploaded timetable PDFs are parsed immediately and removed in `finally`;
+- blueprint uploads are stored in MongoDB and only materialized under `/tmp`
+  while a document is being generated.
+
+Nothing needs to be written to the repository at runtime. MongoDB Atlas is the
+durable source of truth for schedules and blueprints.
 
 ## Notes
 
@@ -606,12 +709,13 @@ download link.
   compatibility but is deprecated and not imported by the app.
 - **CORS:** add every frontend origin to `CORS_ORIGINS` (comma-separated).
 - **Secrets:** `.env` files are git-ignored; only `.env.example` is committed.
-- **MongoDB collections:** `schedules` is the only collection written in
-  Part 2. Each document is one course entry plus `imported_at`. Part 3 only
-  reads schedules when `target_class` is supplied.
-- **Word blueprints:** bundled examples stay in the project root; custom
-  uploads are stored in `backend/blueprints/` and take resolution priority.
-  All usable templates must be in the explicit allowlist; routing never accepts
-  an invented blueprint id.
-- **Excel:** skipped in Part 3. `openpyxl` remains installed for future work,
-  but `doc_type: "excel"` returns `400`.
+- **MongoDB collections:** `schedules` stores one document per course entry plus
+  `imported_at`; `blueprints` stores validated `.docx`/`.pptx`/`.xlsx` payloads
+  plus metadata. Schedule reads only happen when `target_class` is supplied.
+- **Blueprints:** bundled examples ship in `backend/blueprints/`; custom
+  uploads are stored in MongoDB and take resolution priority. All usable
+  templates must be in the explicit allowlist; routing never accepts an invented
+  blueprint id. Bundled files are read-only.
+- **Document formats:** Word (`.docx`), PowerPoint (`.pptx`) and Excel
+  (`.xlsx`) are supported by `POST /api/documents/generate`. `python-docx`,
+  `python-pptx` and `openpyxl` are listed in `backend/requirements.txt`.

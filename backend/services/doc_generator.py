@@ -2122,6 +2122,8 @@ def execute_word_decision(
     prompt: str,
     target_class: str | None = None,
     schedules: list[dict[str, Any]] | None = None,
+    blueprint_entry: dict[str, Any] | None = None,
+    blueprint_path: Path | str | None = None,
 ) -> dict[str, Any]:
     """Execute a routed Word decision and return generated document bytes.
 
@@ -2129,6 +2131,10 @@ def execute_word_decision(
     edit. ``modify_blueprint`` applies the planner's targeted edits on a copy.
     ``create_new`` builds a clean document from ``design_spec`` (falling back
     to the legacy ``new_doc`` structure when no design is supplied).
+
+    ``blueprint_entry``/``blueprint_path`` let async callers materialize a
+    MongoDB-backed template into ``/tmp`` and keep its cleanup scoped to the
+    route. When omitted, filesystem blueprints are resolved as before.
     """
     data = _as_dict(decision)
     action = str(data.get("action") or "create_new").strip()
@@ -2160,10 +2166,20 @@ def execute_word_decision(
     }
 
     if action in {"use_blueprint", "modify_blueprint"}:
-        entry = resolve_blueprint_entry(str(blueprint_id) if blueprint_id else None)
+        entry = blueprint_entry
+        if entry is None:
+            entry = resolve_blueprint_entry(
+                str(blueprint_id) if blueprint_id else None
+            )
         if entry is None:
             raise BlueprintNotAllowedError(
                 "The routed blueprint is not in the allowlist."
+            )
+
+        resolved_path = blueprint_path or entry.get("path")
+        if not resolved_path:
+            raise BlueprintNotFoundError(
+                "The routed blueprint has no materialized file path."
             )
         if action == "use_blueprint":
             plan["edits"] = [
@@ -2173,7 +2189,7 @@ def execute_word_decision(
             ]
             plan["sections"] = []
 
-        result = generate_from_blueprint(entry["path"], plan)
+        result = generate_from_blueprint(Path(resolved_path), plan)
         result.update(
             {
                 "action": action,

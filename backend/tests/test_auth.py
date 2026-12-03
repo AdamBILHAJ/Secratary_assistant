@@ -8,6 +8,7 @@ Run from the repository root with::
 from __future__ import annotations
 
 import asyncio
+import re
 import sys
 import unittest
 from datetime import UTC, datetime, timedelta
@@ -47,6 +48,15 @@ class FakeUsersCollection:
                     return False
                 continue
             actual = document.get(field)
+            if isinstance(expected, dict) and "$regex" in expected:
+                flags = (
+                    re.IGNORECASE
+                    if "i" in str(expected.get("$options", ""))
+                    else 0
+                )
+                if not re.search(str(expected["$regex"]), str(actual or ""), flags):
+                    return False
+                continue
             if isinstance(expected, dict) and "$gt" in expected:
                 if actual is None or actual <= expected["$gt"]:
                     return False
@@ -297,6 +307,74 @@ class SignupApprovalTests(unittest.TestCase):
 
         replay = self.client.get("/api/auth/approve", params={"token": token})
         self.assertEqual(replay.status_code, 400)
+
+    def _signup(self, **overrides):
+        payload = {
+            "full_name": "New Member",
+            "username": "newmember",
+            "email": "newmember@example.com",
+            "password": "Password123",
+        }
+        payload.update(overrides)
+        return self.client.post("/api/auth/signup", json=payload)
+
+    def test_signup_rejects_registered_email_with_structured_detail(self) -> None:
+        self.collection.add_user(
+            username="existing", email="taken@example.com", status="active"
+        )
+
+        response = self._signup(email="taken@example.com")
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(
+            response.json()["detail"],
+            {
+                "code": "signup_conflict",
+                "conflicts": [{"field": "email", "status": "active"}],
+                "message": "This email address is already registered.",
+            },
+        )
+        self.assertEqual(len(self.collection.documents), 1)
+
+    def test_signup_rejects_pending_username_case_insensitively(self) -> None:
+        self.collection.add_user(
+            username="PendingUser", email="pending@example.com", status="pending"
+        )
+
+        response = self._signup(username="  pendinguser  ")
+
+        self.assertEqual(response.status_code, 409)
+        detail = response.json()["detail"]
+        self.assertEqual(detail["code"], "signup_conflict")
+        self.assertEqual(
+            detail["conflicts"], [{"field": "username", "status": "pending"}]
+        )
+        self.assertEqual(
+            detail["message"],
+            "This username is already awaiting administrator approval.",
+        )
+        self.assertEqual(len(self.collection.documents), 1)
+
+    def test_signup_reports_both_conflicting_fields(self) -> None:
+        self.collection.add_user(
+            username="takenuser", email="taken@example.com", status="active"
+        )
+
+        response = self._signup(
+            username="TakenUser", email="  TAKEN@Example.com  "
+        )
+
+        self.assertEqual(response.status_code, 409)
+        detail = response.json()["detail"]
+        self.assertEqual(
+            detail["conflicts"],
+            [
+                {"field": "username", "status": "active"},
+                {"field": "email", "status": "active"},
+            ],
+        )
+        self.assertIn("username is already registered", detail["message"])
+        self.assertIn("email address is already registered", detail["message"])
 
     def test_expired_approval_link_is_rejected(self) -> None:
         user = self.collection.add_user(

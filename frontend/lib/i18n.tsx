@@ -98,6 +98,12 @@ type Dictionary = {
     submitting: string;
     signInError: string;
     signUpError: string;
+    signUpUsernameTaken: string;
+    signUpUsernamePending: string;
+    signUpUsernameRejected: string;
+    signUpEmailTaken: string;
+    signUpEmailPending: string;
+    signUpEmailRejected: string;
     noticeEmailSent: string;
     noticePending: string;
     pendingFooter: string;
@@ -169,6 +175,23 @@ type Dictionary = {
     styleHintUnavailable: string;
     styleHintEmpty: string;
     styleHintReady: (count: number) => string;
+    formatLabel: string;
+    formatWord: string;
+    formatPptx: string;
+    formatExcel: string;
+    formatHint: string;
+    blueprintUploadLabel: string;
+    blueprintUploadHint: string;
+    blueprintUploadButton: string;
+    blueprintUploading: string;
+    blueprintUploaded: (name: string) => string;
+    blueprintUploadError: string;
+    blueprintInvalidType: string;
+    blueprintDelete: string;
+    blueprintDeleting: string;
+    blueprintDeleted: string;
+    blueprintDeleteError: string;
+    blueprintBundledHint: string;
     retry: string;
     tryAgain: string;
     generating: string;
@@ -314,6 +337,16 @@ const en: Dictionary = {
     submitting: "Sending…",
     signInError: "We could not sign you in. Check your details and try again.",
     signUpError: "We could not send your request. Try again.",
+    signUpUsernameTaken: "This username is already registered.",
+    signUpUsernamePending:
+      "This username is already awaiting administrator approval.",
+    signUpUsernameRejected:
+      "This username belongs to a rejected account. Contact the administrator.",
+    signUpEmailTaken: "This email is already registered.",
+    signUpEmailPending:
+      "This email is already awaiting administrator approval.",
+    signUpEmailRejected:
+      "This email belongs to a rejected account. Contact the administrator.",
     noticeEmailSent: "Request sent. An administrator will review it soon.",
     noticePending: "Request sent. You can sign in after it is approved.",
     pendingFooter: "New accounts are reviewed by an administrator before they can sign in.",
@@ -415,15 +448,32 @@ const en: Dictionary = {
     styleHintUnavailable: "Styles are unavailable. A new document can still be created.",
     styleHintEmpty: "No saved styles found. A new document will be created.",
     styleHintReady: (count) => `${count} style${count === 1 ? "" : "s"} available.`,
+    formatLabel: "Document type",
+    formatWord: "Word (.docx)",
+    formatPptx: "PowerPoint (.pptx)",
+    formatExcel: "Excel (.xlsx)",
+    formatHint: "Word can use a saved style. PowerPoint and Excel create a new file.",
+    blueprintUploadLabel: "Add a saved style",
+    blueprintUploadHint: "Upload a .docx, .pptx or .xlsx file. It is stored safely and available to everyone.",
+    blueprintUploadButton: "Upload file",
+    blueprintUploading: "Uploading…",
+    blueprintUploaded: (name) => `“${name}” was saved.`,
+    blueprintUploadError: "We could not save that file. Try again.",
+    blueprintInvalidType: "Choose a .docx, .pptx or .xlsx file.",
+    blueprintDelete: "Delete",
+    blueprintDeleting: "Deleting…",
+    blueprintDeleted: "Saved style deleted.",
+    blueprintDeleteError: "We could not delete that style. Try again.",
+    blueprintBundledHint: "Built-in styles cannot be deleted.",
     retry: "Try again",
     tryAgain: "Try again",
     generating: "Preparing document…",
-    generate: "Create Word document",
+    generate: "Create document",
     originalHint: "Saved styles are never changed.",
-    screenReaderGenerating: "Preparing your Word document.",
+    screenReaderGenerating: "Preparing your document.",
     ready: "Document ready",
     whatChanged: "What changed",
-    download: "Download Word file",
+    download: "Download file",
     genericError: "We could not create the document. Try again.",
   },
   sync: {
@@ -497,13 +547,14 @@ const en: Dictionary = {
       },
       {
         id: "documents",
-        title: "Word document generator",
-        summary: "Prepare a Word file from a short description or an existing document style.",
+        title: "Document generator",
+        summary: "Create a Word, PowerPoint or Excel file from a short description or a saved style.",
         steps: [
           "Open Documents from the top menu.",
+          "Choose Word, PowerPoint or Excel.",
           "Describe what the document should say, including names and dates.",
-          "Choose a document style if you want to follow an existing layout.",
-          "Choose Create Word document, then Download Word file.",
+          "Pick a saved Word style, or upload a .docx, .pptx or .xlsx file.",
+          "Choose Create document, then Download file.",
         ],
         examples: [
           "Use the current Liste des Besoins style and change the date to today.",
@@ -616,6 +667,16 @@ const fr: Dictionary = {
     submitting: "Envoi…",
     signInError: "Connexion impossible. Vérifiez vos informations et réessayez.",
     signUpError: "La demande n’a pas pu être envoyée. Réessayez.",
+    signUpUsernameTaken: "Ce nom d’utilisateur est déjà enregistré.",
+    signUpUsernamePending:
+      "Ce nom d’utilisateur est déjà en attente d’approbation par un administrateur.",
+    signUpUsernameRejected:
+      "Ce nom d’utilisateur appartient à un compte refusé. Contactez l’administrateur.",
+    signUpEmailTaken: "Cet e-mail est déjà enregistré.",
+    signUpEmailPending:
+      "Cet e-mail est déjà en attente d’approbation par un administrateur.",
+    signUpEmailRejected:
+      "Cet e-mail appartient à un compte refusé. Contactez l’administrateur.",
     noticeEmailSent: "Demande envoyée. Un administrateur va l’examiner prochainement.",
     noticePending: "Demande envoyée. Vous pourrez vous connecter après approbation.",
     pendingFooter: "Les nouveaux comptes sont examinés par un administrateur avant la connexion.",
@@ -717,15 +778,32 @@ const fr: Dictionary = {
     styleHintUnavailable: "Les styles sont indisponibles. Un nouveau document peut tout de même être créé.",
     styleHintEmpty: "Aucun style enregistré. Un nouveau document sera créé.",
     styleHintReady: (count) => `${count} style${count > 1 ? "s" : ""} disponible${count > 1 ? "s" : ""}.`,
+    formatLabel: "Type de document",
+    formatWord: "Word (.docx)",
+    formatPptx: "PowerPoint (.pptx)",
+    formatExcel: "Excel (.xlsx)",
+    formatHint: "Word peut utiliser un style enregistré. PowerPoint et Excel créent un nouveau fichier.",
+    blueprintUploadLabel: "Ajouter un style enregistré",
+    blueprintUploadHint: "Déposez un fichier .docx, .pptx ou .xlsx. Il est conservé en sécurité et disponible pour tous.",
+    blueprintUploadButton: "Déposer le fichier",
+    blueprintUploading: "Envoi…",
+    blueprintUploaded: (name) => `« ${name} » a été enregistré.`,
+    blueprintUploadError: "Impossible d’enregistrer ce fichier. Réessayez.",
+    blueprintInvalidType: "Choisissez un fichier .docx, .pptx ou .xlsx.",
+    blueprintDelete: "Supprimer",
+    blueprintDeleting: "Suppression…",
+    blueprintDeleted: "Style enregistré supprimé.",
+    blueprintDeleteError: "Impossible de supprimer ce style. Réessayez.",
+    blueprintBundledHint: "Les styles intégrés ne peuvent pas être supprimés.",
     retry: "Réessayer",
     tryAgain: "Réessayer",
     generating: "Préparation du document…",
-    generate: "Créer le document Word",
+    generate: "Créer le document",
     originalHint: "Les styles enregistrés ne sont jamais modifiés.",
-    screenReaderGenerating: "Préparation de votre document Word.",
+    screenReaderGenerating: "Préparation de votre document.",
     ready: "Document prêt",
     whatChanged: "Ce qui a changé",
-    download: "Télécharger le fichier Word",
+    download: "Télécharger le fichier",
     genericError: "Le document n’a pas pu être créé. Réessayez.",
   },
   sync: {
@@ -799,13 +877,14 @@ const fr: Dictionary = {
       },
       {
         id: "documents",
-        title: "Générateur de document Word",
-        summary: "Préparez un fichier Word à partir d’une courte description ou d’un style existant.",
+        title: "Générateur de documents",
+        summary: "Créez un fichier Word, PowerPoint ou Excel à partir d’une courte description ou d’un style enregistré.",
         steps: [
           "Ouvrez Documents dans le menu du haut.",
+          "Choisissez Word, PowerPoint ou Excel.",
           "Décrivez ce que le document doit contenir, avec les noms et les dates.",
-          "Choisissez un style de document si vous voulez suivre une mise en page existante.",
-          "Choisissez Créer le document Word, puis Télécharger le fichier Word.",
+          "Choisissez un style Word enregistré, ou déposez un fichier .docx, .pptx ou .xlsx.",
+          "Choisissez Créer le document, puis Télécharger le fichier.",
         ],
         examples: [
           "Utilisez le style Liste des Besoins actuel et mettez la date à aujourd’hui.",
@@ -918,6 +997,14 @@ const ar: Dictionary = {
     submitting: "جارٍ الإرسال…",
     signInError: "تعذّر تسجيل الدخول. تحقق من بياناتك وحاول مرة أخرى.",
     signUpError: "تعذّر إرسال الطلب. حاول مرة أخرى.",
+    signUpUsernameTaken: "اسم المستخدم هذا مسجّل بالفعل.",
+    signUpUsernamePending: "اسم المستخدم هذا بانتظار موافقة المسؤول بالفعل.",
+    signUpUsernameRejected:
+      "اسم المستخدم هذا مرتبط بحساب مرفوض. تواصل مع المسؤول.",
+    signUpEmailTaken: "البريد الإلكتروني هذا مسجّل بالفعل.",
+    signUpEmailPending: "البريد الإلكتروني هذا بانتظار موافقة المسؤول بالفعل.",
+    signUpEmailRejected:
+      "البريد الإلكتروني هذا مرتبط بحساب مرفوض. تواصل مع المسؤول.",
     noticeEmailSent: "تم إرسال الطلب. سيقوم أحد المسؤولين بمراجعته قريبًا.",
     noticePending: "تم إرسال الطلب. يمكنك تسجيل الدخول بعد الموافقة عليه.",
     pendingFooter: "تُراجَع الحسابات الجديدة من قبل مسؤول قبل السماح بتسجيل الدخول.",
@@ -1024,15 +1111,32 @@ const ar: Dictionary = {
         : count === 2
           ? "نمطان متاحان."
           : `${count} أنماط متاحة.`,
+    formatLabel: "نوع المستند",
+    formatWord: "Word (.docx)",
+    formatPptx: "PowerPoint (.pptx)",
+    formatExcel: "Excel (.xlsx)",
+    formatHint: "يمكن لـ Word استخدام نمط محفوظ. أما PowerPoint وExcel فينشئان ملفًا جديدًا.",
+    blueprintUploadLabel: "إضافة نمط محفوظ",
+    blueprintUploadHint: "ارفع ملف .docx أو .pptx أو .xlsx. يُحفظ بأمان ويكون متاحًا للجميع.",
+    blueprintUploadButton: "رفع الملف",
+    blueprintUploading: "جارٍ الرفع…",
+    blueprintUploaded: (name) => `تم حفظ «${name}».`,
+    blueprintUploadError: "تعذّر حفظ هذا الملف. حاول مرة أخرى.",
+    blueprintInvalidType: "اختر ملف .docx أو .pptx أو .xlsx.",
+    blueprintDelete: "حذف",
+    blueprintDeleting: "جارٍ الحذف…",
+    blueprintDeleted: "تم حذف النمط المحفوظ.",
+    blueprintDeleteError: "تعذّر حذف هذا النمط. حاول مرة أخرى.",
+    blueprintBundledHint: "لا يمكن حذف الأنماط المدمجة.",
     retry: "حاول مرة أخرى",
     tryAgain: "حاول مرة أخرى",
     generating: "جارٍ تجهيز المستند…",
-    generate: "أنشئ مستند وورد",
+    generate: "أنشئ المستند",
     originalHint: "لا يتم تعديل الأنماط المحفوظة أبدًا.",
-    screenReaderGenerating: "جارٍ تجهيز مستند الوورد.",
+    screenReaderGenerating: "جارٍ تجهيز مستندك.",
     ready: "المستند جاهز",
     whatChanged: "ما الذي تغيّر",
-    download: "نزّل ملف الوورد",
+    download: "نزّل الملف",
     genericError: "تعذّر إنشاء المستند. حاول مرة أخرى.",
   },
   sync: {
@@ -1106,13 +1210,14 @@ const ar: Dictionary = {
       },
       {
         id: "documents",
-        title: "إنشاء مستند وورد",
-        summary: "جهّز ملف وورد من وصف قصير أو من نمط مستند موجود.",
+        title: "إنشاء المستندات",
+        summary: "أنشئ ملف Word أو PowerPoint أو Excel من وصف قصير أو من نمط محفوظ.",
         steps: [
           "افتح المستندات من القائمة في الأعلى.",
+          "اختر Word أو PowerPoint أو Excel.",
           "صف ما يجب أن يحتويه المستند، مع الأسماء والتواريخ.",
-          "اختر نمط المستند إذا أردت اتباع تنسيق موجود.",
-          "اختر أنشئ مستند وورد، ثم نزّل ملف الوورد.",
+          "اختر نمط Word محفوظًا، أو ارفع ملف .docx أو .pptx أو .xlsx.",
+          "اختر أنشئ المستند، ثم نزّل الملف.",
         ],
         examples: [
           "استخدم النمط الحالي Liste des Besoins وحدّث التاريخ إلى اليوم.",

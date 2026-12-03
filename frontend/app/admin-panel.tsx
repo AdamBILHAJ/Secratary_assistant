@@ -20,7 +20,8 @@ const secondaryButtonClass = cn(
 
 function toneForStatus(status: string | undefined): Tone {
   if (status === "ok" || status === "connected" || status === "ready") return "ok";
-  if (status === "missing" || status === "invalid") return "warn";
+  if (status === "missing" || status === "invalid" || status === "stale")
+    return "warn";
   if (status === "degraded" || status === "disconnected") return "bad";
   return "neutral";
 }
@@ -239,9 +240,11 @@ export default function AdminPanel({ onSignOut }: { onSignOut: () => void }) {
           value={
             snapshot?.status === "ready"
               ? "Ready"
-              : snapshot?.status === "invalid"
-                ? "Invalid"
-                : "Missing"
+              : snapshot?.status === "stale"
+                ? "Stale"
+                : snapshot?.status === "invalid"
+                  ? "Invalid"
+                  : "Missing"
           }
           detail={
             snapshot?.synced_at
