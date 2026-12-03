@@ -224,6 +224,21 @@ class ScheduleSnapshotColdStartTests(unittest.TestCase):
         payload = json.loads(self._snapshot_path.read_text(encoding="utf-8"))
         self.assertEqual(payload["sessions"][0]["entry_key"], "fresh-1")
 
+    def test_refresh_and_status_use_the_same_snapshot_path(self) -> None:
+        collection = FakeScheduleCollection(MONGO_DOCUMENTS)
+        with patch.object(
+            schedule_store, "get_collection", lambda name: collection
+        ):
+            refreshed = asyncio.run(schedule_store.refresh_snapshot_from_mongo())
+
+        status = schedule_store.snapshot_file_status()
+        self.assertEqual(status["path"], str(self._snapshot_path))
+        self.assertEqual(status["path"], str(schedule_store.snapshot_path()))
+        self.assertEqual(status["status"], "ready")
+        self.assertTrue(status["exists"])
+        self.assertEqual(status["synced_at"], refreshed["synced_at"])
+        self.assertEqual(status["counts"]["sessions"], 1)
+
     def test_snapshot_status_reports_stale_cache(self) -> None:
         self._write_snapshot()
         old = time.time() - 10_000

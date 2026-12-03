@@ -1,0 +1,18 @@
+Inspect the backend routes first to confirm multi-format document generation (word, pptx, xlsx) and blueprint CRUD (list, upload .docx/.pptx/.xlsx only, delete), fill any backend gaps if missing, and wire the missing UI controls into `frontend/app/word-assistant.tsx`:
+
+1. Backend Audit & Completion (`backend/routes/documents.py`, `backend/routes/blueprints.py`, `backend/services/`):
+   - Verify `POST /api/documents/generate` supports `word`, `pptx`, and `xlsx` (with and without a selected blueprint).
+   - Verify `GET /api/blueprints`, `POST /api/blueprints`, and `DELETE /api/blueprints/{blueprint_id}` exist, reject non-`.docx`/`.pptx`/`.xlsx` files cleanly, and return each blueprint's `id`, `name`, and `format` (`"docx" | "pptx" | "xlsx"`). Implement any missing piece and add/run unit tests.
+
+2. Frontend Types & API Alignment (`frontend/lib/api.ts`):
+   - Ensure `BlueprintSummary` includes `id`, `name`, and `format` (`"docx" | "pptx" | "xlsx"`), and `uploadBlueprint` / `deleteBlueprint` / `generateDocument` match the backend response shapes with strict TypeScript types (no `any`).
+
+3. Format Selector & Blueprint Add/Delete Controls (`frontend/app/word-assistant.tsx`, `frontend/lib/i18n.tsx`):
+   - Add a clear format selector for **Word (`.docx`)**, **PowerPoint (`.pptx`)**, and **Excel (`.xlsx`)** using localized labels from `useTranslation()`.
+   - Add an **Upload Blueprint** file control (`accept=".docx,.pptx,.xlsx"`) with client-side extension validation, upload status feedback, and automatic blueprint list refresh.
+   - Add a blueprint selector and **Delete** button for saved blueprints that calls `deleteBlueprint(id)`, clears selection if deleted, and updates the list cleanly.
+   - Keep Apple HIG styling (`#FFFFFF`, `#F6F8FA`, `#E2E8F0`, `#0066CC`), focus rings, and EN/FR/AR (RTL) support.
+
+4. Verification:
+   - Run backend unit tests (`backend/.venv/bin/python -m unittest discover -s backend/tests`).
+   - Run `npx tsc --noEmit`, `npm run lint`, and `npm run build` in `frontend/` and confirm zero errors.

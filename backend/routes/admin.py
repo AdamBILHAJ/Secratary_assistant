@@ -32,10 +32,14 @@ async def _build_overview(*, refresh: bool = False) -> dict[str, Any]:
 
     if refresh and mongodb["status"] == "connected":
         try:
-            snapshot = await refresh_snapshot_from_mongo()
+            await refresh_snapshot_from_mongo()
+            # The refresh helper returns the raw snapshot document. The admin
+            # contract needs the status-shaped cache description instead.
+            snapshot = snapshot_file_status()
             refresh_note = "Schedule snapshot refreshed from MongoDB."
         except Exception as exc:  # keep the overview useful on refresh failure
             logger.warning("Admin snapshot refresh failed: %s", exc)
+            snapshot = snapshot_file_status()
             refresh_note = f"Snapshot refresh failed: {exc}"
     elif refresh:
         refresh_note = "Snapshot refresh skipped because MongoDB is unavailable."
