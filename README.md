@@ -639,11 +639,11 @@ cd frontend
 npm install
 ```
 
-`frontend/.env.local` already contains:
-
-```dotenv
-NEXT_PUBLIC_API_URL=http://localhost:8000
-```
+`NEXT_PUBLIC_API_URL` is optional. Leave it unset or empty to use same-origin
+requests; `/api/*` is then rewritten to the FastAPI service on Vercel. For local
+development against a FastAPI server running on a separate port, set it in
+`frontend/.env.local` to that server's origin, without surrounding quotes or a
+trailing slash.
 
 On Vercel, leave `NEXT_PUBLIC_API_URL` unset. The frontend then uses
 same-origin requests and `/api/*` is rewritten to the FastAPI service, so no

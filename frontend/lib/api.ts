@@ -1,11 +1,29 @@
-const configuredApiUrl = process.env.NEXT_PUBLIC_API_URL?.trim();
+/**
+ * Normalize a configured API origin so it can be safely prefixed to `/api/...`.
+ *
+ * Handles values copied from dashboards or dotenv files, including surrounding
+ * single/double quotes, whitespace, and trailing slashes. An empty result means
+ * "use the current origin", so `${API_URL}/api/health` becomes `/api/health`.
+ */
+export function normalizeApiBaseUrl(raw: string | undefined | null): string {
+  let value = (raw ?? "").trim();
 
-// Production deployments use the same-origin Vercel rewrite for /api/*, so the
-// frontend keeps working without a separately hosted backend URL.
-export const API_URL = (
-  configuredApiUrl ||
-  (process.env.NODE_ENV === "production" ? "" : "http://localhost:8000")
-).replace(/\/$/, "");
+  // Remove one or more matching quote pairs, e.g. `""` or `'"https://x/"'`.
+  while (value.length >= 2) {
+    const first = value[0];
+    const last = value[value.length - 1];
+    if ((first === '"' || first === "'") && first === last) {
+      value = value.slice(1, -1).trim();
+      continue;
+    }
+    break;
+  }
+
+  return value.replace(/\/+$/, "");
+}
+
+// Empty means same-origin. On Vercel, /api/* is rewritten to the backend.
+export const API_URL = normalizeApiBaseUrl(process.env.NEXT_PUBLIC_API_URL);
 
 export const AUTH_TOKEN_KEY = "it-workspace-session-token";
 export const AUTH_USER_KEY = "it-workspace-session-user";
