@@ -8,9 +8,11 @@ import {
 } from "react";
 
 import {
+  SignupConflictError,
   signIn,
   signUp,
   type AuthSession,
+  type SignupConflict,
   type SignupInput,
 } from "@/lib/api";
 
@@ -36,6 +38,28 @@ const buttonClass = cn(
   "transition-colors hover:bg-brand-solid-hover disabled:cursor-not-allowed disabled:opacity-60",
   focusRing,
 );
+
+type AuthCopy = ReturnType<typeof useTranslation>["t"]["auth"];
+
+function conflictMessage(conflict: SignupConflict, copy: AuthCopy): string {
+  if (conflict.field === "username") {
+    if (conflict.status === "pending") return copy.signUpUsernamePending;
+    if (conflict.status === "rejected") return copy.signUpUsernameRejected;
+    return copy.signUpUsernameTaken;
+  }
+  if (conflict.status === "pending") return copy.signUpEmailPending;
+  if (conflict.status === "rejected") return copy.signUpEmailRejected;
+  return copy.signUpEmailTaken;
+}
+
+function signUpErrorMessage(error: unknown, copy: AuthCopy): string {
+  if (!(error instanceof SignupConflictError) || error.conflicts.length === 0) {
+    return copy.signUpError;
+  }
+  return Array.from(
+    new Set(error.conflicts.map((conflict) => conflictMessage(conflict, copy))),
+  ).join(" ");
+}
 
 export default function AuthGate({
   onAuthenticated,
@@ -104,8 +128,8 @@ export default function AuthGate({
       setNotice(
         result.email.sent ? t.auth.noticeEmailSent : t.auth.noticePending,
       );
-    } catch {
-      setError(t.auth.signUpError);
+    } catch (error) {
+      setError(signUpErrorMessage(error, t.auth));
     } finally {
       setBusy(false);
     }

@@ -361,6 +361,445 @@ class WordRouteDecision(BaseModel):
     )
 
 
+class PptxSlidePlan(BaseModel):
+    """One validated slide in a generated PowerPoint deck."""
+
+    type: Literal["title", "bullets", "table", "section"] = Field(
+        default="bullets", description="Slide layout to render."
+    )
+    title: str | None = Field(default=None, description="Slide title.")
+    subtitle: str | None = Field(default=None, description="Optional subtitle.")
+    bullets: list[str] = Field(default_factory=list, description="Bullet items.")
+    headers: list[str] = Field(default_factory=list, description="Table headers.")
+    rows: list[list[Any]] = Field(default_factory=list, description="Table rows.")
+    notes: str | None = Field(default=None, description="Speaker notes.")
+
+
+class PptxPlan(BaseModel):
+    """Complete PowerPoint layout plan returned by Gemini."""
+
+    title: str = Field(default="Presentation", description="Deck title.")
+    subtitle: str | None = Field(default=None, description="Deck subtitle.")
+    summary: str = Field(default="", description="Short user-facing summary.")
+    slides: list[PptxSlidePlan] = Field(
+        default_factory=list, description="Ordered slides to render."
+    )
+
+
+class XlsxSheetPlan(BaseModel):
+    """One validated worksheet in a generated Excel workbook."""
+
+    name: str = Field(default="Sheet1", description="Worksheet name.")
+    headers: list[str] = Field(default_factory=list, description="Column headers.")
+    rows: list[list[Any]] = Field(default_factory=list, description="Data rows.")
+    summary_row: list[Any] | None = Field(
+        default=None, description="Optional totals/summary row."
+    )
+    freeze_header: bool = Field(default=True, description="Freeze the header row.")
+    autofilter: bool = Field(default=True, description="Add an autofilter.")
+
+
+class XlsxPlan(BaseModel):
+    """Complete Excel layout plan returned by Gemini."""
+
+    title: str = Field(default="Workbook", description="Workbook title.")
+    summary: str = Field(default="", description="Short user-facing summary.")
+    sheets: list[XlsxSheetPlan] = Field(
+        default_factory=list, description="Ordered worksheets to render."
+    )
+
+
+def _plan_text(value: Any, *, limit: int = 500) -> str:
+    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", " ", str(value or ""))
+    return re.sub(r"\s+", " ", text).strip()[:limit]
+
+
+def _cell_plan_text(value: Any, *, limit: int = 1000) -> str:
+    """Sanitize a spreadsheet cell while preserving intentional newlines."""
+    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", " ", str(value or ""))
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    lines = [re.sub(r"[ \t]+", " ", line).strip() for line in text.split("\n")]
+    return "\n".join(lines).strip()[:limit]
+
+
+def _plan_rows(values: Any, *, max_rows: int = 200, max_columns: int = 20) -> list[list[str]]:
+    rows: list[list[str]] = []
+    for raw in list(values or [])[:max_rows]:
+        if not isinstance(raw, (list, tuple)):
+            raw = [raw]
+        rows.append(
+            [_cell_plan_text(value) for value in list(raw)[:max_columns]]
+        )
+    return rows
+
+
+def _schedule_table_rows(schedules: list[dict[str, Any]] | None) -> list[list[str]]:
+    return [
+        [
+            _plan_text(entry.get("day")),
+            _plan_text(entry.get("time_slot")),
+            _plan_text(entry.get("subject")),
+            _plan_text(entry.get("teacher")),
+            _plan_text(entry.get("room")),
+            _plan_text(entry.get("week")),
+        ]
+        for entry in schedules or []
+    ]
+
+
+def _fallback_pptx_plan(
+    prompt: str,
+    target_class: str | None,
+    schedules: list[dict[str, Any]] | None,
+) -> PptxPlan:
+    title = _plan_text(prompt.splitlines()[0] if prompt else "", limit=140) or "Presentation"
+    slides: list[PptxSlidePlan] = [
+        PptxSlidePlan(
+            type="title",
+            title=title,
+            subtitle=target_class or None,
+        )
+    ]
+    schedule_rows = _schedule_table_rows(schedules)
+    if schedule_rows:
+        slides.append(
+            PptxSlidePlan(
+                type="table",
+                title=f"Timetable{(' — ' + target_class) if target_class else ''}",
+                headers=["Day", "Time", "Subject", "Teacher", "Room", "Week"],
+                rows=schedule_rows,
+            )
+        )
+    else:
+        slides.append(
+            PptxSlidePlan(
+                type="bullets",
+                title="Overview",
+                bullets=[
+                    _plan_text(prompt, limit=240) or "Generated presentation",
+                    "Review the content and adjust the slides as needed.",
+                ],
+            )
+        )
+    return PptxPlan(title=title, summary=_plan_text(prompt, limit=300), slides=slides)
+
+
+def _fallback_xlsx_plan(
+    prompt: str,
+    target_class: str | None,
+    schedules: list[dict[str, Any]] | None,
+) -> XlsxPlan:
+    title = _plan_text(prompt.splitlines()[0] if prompt else "", limit=140) or "Workbook"
+    sheets = [
+        XlsxSheetPlan(
+            name="Overview",
+            headers=["Section", "Details"],
+            rows=[
+                ["Request", _plan_text(prompt, limit=1000) or "Generated workbook"],
+                ["Target class", target_class or "—"],
+            ],
+        )
+    ]
+    schedule_rows = _schedule_table_rows(schedules)
+    if schedule_rows:
+        sheets.append(
+            XlsxSheetPlan(
+                name="Schedule",
+                headers=["Day", "Time", "Subject", "Teacher", "Room", "Week"],
+                rows=schedule_rows,
+            )
+        )
+    return XlsxPlan(title=title, summary=_plan_text(prompt, limit=300), sheets=sheets)
+
+
+def _unique_sheet_name(name: str, used: set[str], index: int) -> str:
+    cleaned = re.sub(r"[\[\]:*?/\\]", " ", _plan_text(name, limit=31))
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" '") or f"Sheet{index}"
+    cleaned = cleaned[:31]
+    candidate = cleaned
+    suffix = 2
+    while candidate.casefold() in used:
+        tail = f" ({suffix})"
+        candidate = f"{cleaned[: max(31 - len(tail), 1)]}{tail}"
+        suffix += 1
+    used.add(candidate.casefold())
+    return candidate
+
+
+def normalize_pptx_plan(
+    plan: Any,
+    *,
+    prompt: str,
+    target_class: str | None = None,
+    schedules: list[dict[str, Any]] | None = None,
+) -> tuple[PptxPlan, list[str]]:
+    """Validate and sanitize a PowerPoint plan before rendering."""
+    warnings: list[str] = []
+    if isinstance(plan, PptxPlan):
+        validated = plan.model_copy(deep=True)
+    else:
+        try:
+            validated = PptxPlan.model_validate(plan)
+        except Exception as exc:
+            warnings.append(f"Invalid PowerPoint plan: {type(exc).__name__}: {exc}")
+            validated = _fallback_pptx_plan(prompt, target_class, schedules)
+
+    title = _plan_text(validated.title, limit=160) or "Presentation"
+    validated.title = title
+    validated.subtitle = _plan_text(validated.subtitle, limit=200) or None
+    validated.summary = _plan_text(validated.summary, limit=500)
+
+    slides: list[PptxSlidePlan] = []
+    for raw in validated.slides:
+        slide = raw.model_copy(deep=True)
+        slide.title = _plan_text(slide.title, limit=160) or None
+        slide.subtitle = _plan_text(slide.subtitle, limit=240) or None
+        slide.notes = _plan_text(slide.notes, limit=2000) or None
+        slide.bullets = [
+            _plan_text(item, limit=500) for item in slide.bullets if _plan_text(item)
+        ][:30]
+        slide.headers = [
+            _plan_text(item, limit=120) for item in slide.headers if _plan_text(item)
+        ][:12]
+        slide.rows = _plan_rows(slide.rows, max_rows=60, max_columns=12)
+        if slide.type == "table" and not slide.headers and not slide.rows:
+            warnings.append("An empty table slide was converted to a bullet slide.")
+            slide.type = "bullets"
+            slide.bullets = slide.bullets or ["No table data supplied."]
+        slides.append(slide)
+
+    if not slides:
+        warnings.append("No slides were supplied; using a deterministic fallback.")
+        slides = _fallback_pptx_plan(prompt, target_class, schedules).slides
+
+    schedule_rows = _schedule_table_rows(schedules)
+    if schedule_rows and not any(
+        slide.type == "table"
+        and any("subject" in header.casefold() for header in slide.headers)
+        for slide in slides
+    ):
+        slides.append(
+            PptxSlidePlan(
+                type="table",
+                title="Timetable",
+                headers=["Day", "Time", "Subject", "Teacher", "Room", "Week"],
+                rows=schedule_rows,
+            )
+        )
+
+    validated.slides = slides[:40]
+    return validated, warnings
+
+
+def normalize_xlsx_plan(
+    plan: Any,
+    *,
+    prompt: str,
+    target_class: str | None = None,
+    schedules: list[dict[str, Any]] | None = None,
+) -> tuple[XlsxPlan, list[str]]:
+    """Validate and sanitize an Excel plan before rendering."""
+    warnings: list[str] = []
+    if isinstance(plan, XlsxPlan):
+        validated = plan.model_copy(deep=True)
+    else:
+        try:
+            validated = XlsxPlan.model_validate(plan)
+        except Exception as exc:
+            warnings.append(f"Invalid Excel plan: {type(exc).__name__}: {exc}")
+            validated = _fallback_xlsx_plan(prompt, target_class, schedules)
+
+    validated.title = _plan_text(validated.title, limit=160) or "Workbook"
+    validated.summary = _plan_text(validated.summary, limit=500)
+
+    used_names: set[str] = set()
+    sheets: list[XlsxSheetPlan] = []
+    for index, raw in enumerate(validated.sheets, start=1):
+        sheet = raw.model_copy(deep=True)
+        original = sheet.name
+        sheet.name = _unique_sheet_name(sheet.name, used_names, index)
+        if original.strip() != sheet.name:
+            warnings.append(f"Worksheet '{original}' renamed to '{sheet.name}'.")
+        sheet.headers = [
+            _plan_text(item, limit=120) for item in sheet.headers if _plan_text(item)
+        ][:20]
+        sheet.rows = _plan_rows(sheet.rows, max_rows=500, max_columns=20)
+        if not sheet.headers:
+            width = max((len(row) for row in sheet.rows), default=0)
+            sheet.headers = [f"Column {column}" for column in range(1, width + 1)]
+            if width:
+                warnings.append(f"Worksheet '{sheet.name}' received generated headers.")
+        sheet.rows = [
+            (row + [""] * len(sheet.headers))[: len(sheet.headers)]
+            for row in sheet.rows
+        ]
+        if sheet.summary_row is not None:
+            summary = [
+                _cell_plan_text(value) for value in sheet.summary_row
+            ][: len(sheet.headers)]
+            sheet.summary_row = (summary + [""] * len(sheet.headers))[: len(sheet.headers)]
+        sheets.append(sheet)
+
+    if not sheets:
+        warnings.append("No worksheets were supplied; using a deterministic fallback.")
+        sheets = _fallback_xlsx_plan(prompt, target_class, schedules).sheets
+        used_names = set()
+        for index, sheet in enumerate(sheets, start=1):
+            sheet.name = _unique_sheet_name(sheet.name, used_names, index)
+
+    schedule_rows = _schedule_table_rows(schedules)
+    if schedule_rows and not any(
+        any("subject" in header.casefold() for header in sheet.headers)
+        for sheet in sheets
+    ):
+        sheets.append(
+            XlsxSheetPlan(
+                name=_unique_sheet_name("Schedule", used_names, len(sheets) + 1),
+                headers=["Day", "Time", "Subject", "Teacher", "Room", "Week"],
+                rows=schedule_rows,
+            )
+        )
+
+    validated.sheets = sheets[:20]
+    return validated, warnings
+
+
+async def _plan_structured(
+    *,
+    prompt: str,
+    response_schema: type[BaseModel],
+    fallback: Any,
+    system_instruction: str,
+    target_class: str | None = None,
+    schedules: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Run one Gemini planning call with a deterministic fallback."""
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    model = os.getenv("GEMINI_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL
+
+    if not api_key:
+        return {
+            "plan": fallback(prompt, target_class, schedules).model_dump(),
+            "source": "fallback",
+            "model": "fallback",
+            "error": "GEMINI_API_KEY is not configured",
+        }
+    if genai is None or types is None:
+        return {
+            "plan": fallback(prompt, target_class, schedules).model_dump(),
+            "source": "fallback",
+            "model": "fallback",
+            "error": f"google-genai is unavailable: {GENAI_IMPORT_ERROR}",
+        }
+
+    try:
+        timeout = float(os.getenv("GEMINI_TIMEOUT_SECONDS", "30"))
+        timeout = min(max(timeout, 5.0), 90.0)
+        client = genai.Client(api_key=api_key)
+        contents = json.dumps(
+            {
+                "prompt": prompt,
+                "target_class": target_class,
+                "schedules": schedules or [],
+            },
+            ensure_ascii=False,
+        )
+        response = await asyncio.wait_for(
+            client.aio.models.generate_content(
+                model=model,
+                contents=contents,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    temperature=0.2,
+                    max_output_tokens=4096,
+                    response_mime_type="application/json",
+                    response_schema=response_schema,
+                ),
+            ),
+            timeout=timeout,
+        )
+
+        parsed = getattr(response, "parsed", None)
+        if isinstance(parsed, response_schema):
+            plan = parsed
+        elif isinstance(parsed, dict):
+            plan = response_schema.model_validate(parsed)
+        else:
+            plan = response_schema.model_validate(
+                _extract_json((getattr(response, "text", "") or "").strip())
+            )
+        return {
+            "plan": plan.model_dump(),
+            "source": "gemini",
+            "model": model,
+            "error": None,
+        }
+    except Exception as exc:
+        logger.warning("Gemini structured planning failed: %s", exc)
+        return {
+            "plan": fallback(prompt, target_class, schedules).model_dump(),
+            "source": "fallback",
+            "model": "fallback",
+            "error": f"{type(exc).__name__}: {exc}"[:300],
+        }
+
+
+async def plan_presentation(
+    prompt: str,
+    *,
+    target_class: str | None = None,
+    schedules: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Ask Gemini for a PowerPoint plan, with a deterministic fallback."""
+    routed = await _plan_structured(
+        prompt=prompt,
+        response_schema=PptxPlan,
+        fallback=_fallback_pptx_plan,
+        system_instruction=(
+            "You are a precise presentation planner. Return only the requested "
+            "JSON schema. Use title, bullets, table or section slides. Never "
+            "invent timetable data; only use supplied schedules."
+        ),
+        target_class=target_class,
+        schedules=schedules,
+    )
+    validated, warnings = normalize_pptx_plan(
+        routed["plan"],
+        prompt=prompt,
+        target_class=target_class,
+        schedules=schedules,
+    )
+    return {**routed, "plan": validated.model_dump(), "warnings": warnings}
+
+
+async def plan_spreadsheet(
+    prompt: str,
+    *,
+    target_class: str | None = None,
+    schedules: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Ask Gemini for an Excel plan, with a deterministic fallback."""
+    routed = await _plan_structured(
+        prompt=prompt,
+        response_schema=XlsxPlan,
+        fallback=_fallback_xlsx_plan,
+        system_instruction=(
+            "You are a precise spreadsheet planner. Return only the requested "
+            "JSON schema with named sheets, headers and rows. Never invent "
+            "timetable data; only use supplied schedules."
+        ),
+        target_class=target_class,
+        schedules=schedules,
+    )
+    validated, warnings = normalize_xlsx_plan(
+        routed["plan"],
+        prompt=prompt,
+        target_class=target_class,
+        schedules=schedules,
+    )
+    return {**routed, "plan": validated.model_dump(), "warnings": warnings}
+
+
 def _fallback_advice(
     day: str,
     time_slot: str,

@@ -227,13 +227,17 @@ export default function SyncAssistant() {
   const cacheStateLabel = (state: string) =>
     state === "ready"
       ? t.sync.upToDate
-      : state === "invalid"
+      : state === "invalid" || state === "stale"
         ? t.sync.needsSync
         : t.sync.notSynced;
 
   const snapshotState = status?.snapshot.status ?? "missing";
   const snapshotTone =
-    snapshotState === "ready" ? "ok" : snapshotState === "invalid" ? "warn" : "neutral";
+    snapshotState === "ready"
+      ? "ok"
+      : snapshotState === "invalid" || snapshotState === "stale"
+        ? "warn"
+        : "neutral";
   const snapshotLabel = cacheLabel(snapshotState);
 
   const modeLabel =

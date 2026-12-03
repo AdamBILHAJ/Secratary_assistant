@@ -52,6 +52,46 @@ def _clean(value: Any) -> str:
     return str(value or "").strip()
 
 
+def _normalized(value: Any) -> str:
+    """Trim and lower-case a username or email for comparison."""
+    return _clean(value).lower()
+
+
+def _exact_case_insensitive(value: str) -> dict[str, str]:
+    """Match a legacy username/email that may not have been stored lower-cased."""
+    return {"$regex": f"^{re.escape(value)}$", "$options": "i"}
+
+
+def _conflict_status(document: dict[str, Any]) -> str:
+    """Return the account status relevant to a sign-up conflict."""
+    status = _normalized(document.get("status"))
+    return status if status in {"pending", "rejected"} else "active"
+
+
+def _conflict_detail(conflicts: list[dict[str, str]]) -> dict[str, Any]:
+    """Build a structured ``409`` detail describing each conflicting field."""
+    labels = {"username": "username", "email": "email address"}
+    messages: list[str] = []
+    for conflict in conflicts:
+        label = labels.get(conflict["field"], conflict["field"])
+        status = conflict["status"]
+        if status == "pending":
+            messages.append(
+                f"This {label} is already awaiting administrator approval."
+            )
+        elif status == "rejected":
+            messages.append(
+                f"This {label} belongs to a rejected account. Contact the administrator."
+            )
+        else:
+            messages.append(f"This {label} is already registered.")
+    return {
+        "code": "signup_conflict",
+        "conflicts": conflicts,
+        "message": " ".join(messages) or "That username or email is already registered.",
+    }
+
+
 def _env_int(name: str, default: int) -> int:
     try:
         value = int(_clean(os.getenv(name, "")))
@@ -420,8 +460,8 @@ async def register_pending_user(
     password: str,
 ) -> dict[str, Any]:
     """Create a pending user and notify the administrator through Resend."""
-    name = _clean(username).lower()
-    address = _clean(email).lower()
+    name = _normalized(username)
+    address = _normalized(email)
     display_name = _clean(full_name)
 
     if not USERNAME_PATTERN.fullmatch(name):
@@ -439,10 +479,19 @@ async def register_pending_user(
         display_name = name
 
     collection = users_collection()
-    if await collection.find_one({"$or": [{"username": name}, {"email": address}]}):
-        raise HTTPException(
-            status_code=409, detail="That username or email is already registered."
+    username_match, email_match = await asyncio.gather(
+        collection.find_one({"username": _exact_case_insensitive(name)}),
+        collection.find_one({"email": _exact_case_insensitive(address)}),
+    )
+    conflicts: list[dict[str, str]] = []
+    if username_match:
+        conflicts.append(
+            {"field": "username", "status": _conflict_status(username_match)}
         )
+    if email_match:
+        conflicts.append({"field": "email", "status": _conflict_status(email_match)})
+    if conflicts:
+        raise HTTPException(status_code=409, detail=_conflict_detail(conflicts))
 
     token = secrets.token_urlsafe(32)
     now = _utcnow()

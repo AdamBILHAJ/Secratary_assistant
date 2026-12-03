@@ -5,14 +5,18 @@ import {
   useId,
   useRef,
   useState,
+  type ChangeEvent,
   type FormEvent,
   type KeyboardEvent,
 } from "react";
 
 import {
+  deleteBlueprint,
   fetchBlueprints,
-  generateWordDocument,
+  generateDocument,
+  uploadBlueprint,
   type BlueprintSummary,
+  type DocumentFormat,
 } from "@/lib/api";
 import { useTranslation } from "@/lib/i18n";
 
@@ -25,6 +29,10 @@ type GeneratedState = {
   explanation: string;
   sizeBytes: number;
 };
+
+const FORMAT_OPTIONS: DocumentFormat[] = ["word", "pptx", "xlsx"];
+
+const BLUEPRINT_EXTENSIONS = [".docx", ".pptx", ".xlsx"];
 
 function formatBytes(bytes: number) {
   if (bytes < 1024) return `${bytes} B`;
@@ -70,6 +78,44 @@ function DownloadIcon() {
   );
 }
 
+function UploadIcon() {
+  return (
+    <svg
+      aria-hidden
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      className="h-4 w-4"
+    >
+      <path
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        d="M12 16.5V3m0 0L7.5 7.5M12 3l4.5 4.5M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5"
+      />
+    </svg>
+  );
+}
+
+function TrashIcon() {
+  return (
+    <svg
+      aria-hidden
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      className="h-4 w-4"
+    >
+      <path
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        d="M4.5 7.5h15m-13.5 0 .75 12a1.5 1.5 0 0 0 1.5 1.5h9a1.5 1.5 0 0 0 1.5-1.5l.75-12M9.75 7.5V5.25A1.5 1.5 0 0 1 11.25 3.75h1.5a1.5 1.5 0 0 1 1.5 1.5V7.5m-4.5 3.75v5.25m4.5-5.25v5.25"
+      />
+    </svg>
+  );
+}
+
 function GenerationSkeleton() {
   return (
     <Card aria-hidden>
@@ -93,12 +139,19 @@ export default function WordAssistant() {
 
   const [prompt, setPrompt] = useState("");
   const [targetClass, setTargetClass] = useState("");
+  const [format, setFormat] = useState<DocumentFormat>("word");
   const [selectedBlueprintId, setSelectedBlueprintId] = useState("");
 
   const [blueprints, setBlueprints] = useState<BlueprintSummary[]>([]);
   const [blueprintsLoading, setBlueprintsLoading] = useState(true);
   const [blueprintsError, setBlueprintsError] = useState<string | null>(null);
   const [blueprintReload, setBlueprintReload] = useState(0);
+  const [uploadingBlueprint, setUploadingBlueprint] = useState(false);
+  const [deletingBlueprint, setDeletingBlueprint] = useState(false);
+  const [blueprintStatus, setBlueprintStatus] = useState<{
+    tone: "ok" | "bad";
+    text: string;
+  } | null>(null);
 
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -108,6 +161,7 @@ export default function WordAssistant() {
 
   const formRef = useRef<HTMLFormElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
+  const uploadInputRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -177,11 +231,13 @@ export default function WordAssistant() {
     abortRef.current = controller;
 
     try {
-      const document = await generateWordDocument(
+      const document = await generateDocument(
         {
+          doc_type: format,
           prompt: cleanPrompt,
           target_class: targetClass.trim() || undefined,
-          blueprint_id: selectedBlueprintId || undefined,
+          blueprint_id:
+            format === "word" ? selectedBlueprintId || undefined : undefined,
         },
         controller.signal,
       );
@@ -212,6 +268,82 @@ export default function WordAssistant() {
     }
   };
 
+  const handleBlueprintUpload = async (
+    event: ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+
+    const lowerName = file.name.toLowerCase();
+    if (!BLUEPRINT_EXTENSIONS.some((extension) => lowerName.endsWith(extension))) {
+      setBlueprintStatus({ tone: "bad", text: t.word.blueprintInvalidType });
+      return;
+    }
+
+    setUploadingBlueprint(true);
+    setBlueprintStatus(null);
+    try {
+      const entry = await uploadBlueprint(file);
+      setBlueprintStatus({
+        tone: "ok",
+        text: t.word.blueprintUploaded(entry.name),
+      });
+      if (format === "word" && entry.format === "docx") {
+        setSelectedBlueprintId(entry.id);
+      }
+      setBlueprintsLoading(true);
+      setBlueprintReload((token) => token + 1);
+    } catch (uploadError) {
+      setBlueprintStatus({
+        tone: "bad",
+        text:
+          uploadError instanceof Error && uploadError.message
+            ? uploadError.message
+            : t.word.blueprintUploadError,
+      });
+    } finally {
+      setUploadingBlueprint(false);
+    }
+  };
+
+  const handleBlueprintDelete = async () => {
+    if (!selectedBlueprintId) return;
+
+    setDeletingBlueprint(true);
+    setBlueprintStatus(null);
+    try {
+      await deleteBlueprint(selectedBlueprintId);
+      setSelectedBlueprintId("");
+      setBlueprintStatus({ tone: "ok", text: t.word.blueprintDeleted });
+      setBlueprintsLoading(true);
+      setBlueprintReload((token) => token + 1);
+    } catch (deleteError) {
+      setBlueprintStatus({
+        tone: "bad",
+        text:
+          deleteError instanceof Error && deleteError.message
+            ? deleteError.message
+            : t.word.blueprintDeleteError,
+      });
+    } finally {
+      setDeletingBlueprint(false);
+    }
+  };
+
+  const isWord = format === "word";
+  const availableBlueprints = isWord
+    ? blueprints.filter((blueprint) => blueprint.format === "docx")
+    : blueprints;
+  const selectedBlueprint = blueprints.find(
+    (blueprint) => blueprint.id === selectedBlueprintId,
+  );
+  const canDeleteBlueprint = Boolean(
+    selectedBlueprint &&
+      (selectedBlueprint.source === "uploaded" ||
+        selectedBlueprint.storage === "mongodb"),
+  );
+
   const promptDescription = [promptHintId, promptError ? promptErrorId : null]
     .filter(Boolean)
     .join(" ");
@@ -220,9 +352,9 @@ export default function WordAssistant() {
     ? t.word.styleHintLoading
     : blueprintsError
       ? t.word.styleHintUnavailable
-      : blueprints.length === 0
+      : availableBlueprints.length === 0
         ? t.word.styleHintEmpty
-        : t.word.styleHintReady(blueprints.length);
+        : t.word.styleHintReady(availableBlueprints.length);
 
   return (
     <div className="space-y-6">
@@ -261,6 +393,49 @@ export default function WordAssistant() {
           aria-busy={generating}
           className="mt-5 space-y-5"
         >
+          <fieldset>
+            <legend className="text-sm font-medium text-ink">
+              {t.word.formatLabel}
+            </legend>
+            <div
+              role="radiogroup"
+              aria-label={t.word.formatLabel}
+              className="mt-2 flex flex-wrap gap-2"
+            >
+              {FORMAT_OPTIONS.map((option) => {
+                const active = format === option;
+                return (
+                  <button
+                    key={option}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => {
+                      setFormat(option);
+                      if (option !== "word") setSelectedBlueprintId("");
+                    }}
+                    className={cn(
+                      "inline-flex min-h-11 items-center rounded-lg border px-3 text-sm font-medium transition-colors sm:min-h-10",
+                      focusRing,
+                      active
+                        ? "border-brand bg-brand-soft text-brand"
+                        : "border-hairline bg-panel text-ink-muted hover:bg-panel-muted hover:text-ink",
+                    )}
+                  >
+                    {option === "word"
+                      ? t.word.formatWord
+                      : option === "pptx"
+                        ? t.word.formatPptx
+                        : t.word.formatExcel}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="mt-1.5 text-xs text-ink-subtle">
+              {t.word.formatHint}
+            </p>
+          </fieldset>
+
           <div>
             <label
               htmlFor={promptId}
@@ -334,33 +509,116 @@ export default function WordAssistant() {
                   ({t.word.optional})
                 </span>
               </label>
-              <select
-                id={blueprintId}
-                value={selectedBlueprintId}
-                onChange={(event) =>
-                  setSelectedBlueprintId(event.target.value)
-                }
-                disabled={blueprintsLoading || blueprints.length === 0}
-                aria-describedby={blueprintHintId}
-                className="mt-1.5 min-h-11 w-full rounded-lg border border-hairline bg-panel px-3 text-sm text-ink transition-colors focus:border-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-canvas disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-10"
-              >
-                <option value="">
-                  {blueprintsLoading
-                    ? t.word.styleLoading
-                    : blueprints.length === 0
-                      ? t.word.styleNone
-                      : t.word.styleAuto}
-                </option>
-                {blueprints.map((blueprint) => (
-                  <option key={blueprint.id} value={blueprint.id}>
-                    {blueprint.title}
+              <div className="mt-1.5 flex items-stretch gap-2">
+                <select
+                  id={blueprintId}
+                  value={selectedBlueprintId}
+                  onChange={(event) =>
+                    setSelectedBlueprintId(event.target.value)
+                  }
+                  disabled={
+                    !isWord ||
+                    blueprintsLoading ||
+                    availableBlueprints.length === 0 ||
+                    deletingBlueprint
+                  }
+                  aria-describedby={blueprintHintId}
+                  className="min-h-11 w-full min-w-0 rounded-lg border border-hairline bg-panel px-3 text-sm text-ink transition-colors focus:border-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-canvas disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-10"
+                >
+                  <option value="">
+                    {blueprintsLoading
+                      ? t.word.styleLoading
+                      : availableBlueprints.length === 0
+                        ? t.word.styleNone
+                        : t.word.styleAuto}
                   </option>
-                ))}
-              </select>
+                  {availableBlueprints.map((blueprint) => (
+                    <option key={blueprint.id} value={blueprint.id}>
+                      {blueprint.title}
+                    </option>
+                  ))}
+                </select>
+                {selectedBlueprintId ? (
+                  <button
+                    type="button"
+                    onClick={handleBlueprintDelete}
+                    disabled={!canDeleteBlueprint || deletingBlueprint}
+                    aria-label={
+                      canDeleteBlueprint
+                        ? t.word.blueprintDelete
+                        : t.word.blueprintBundledHint
+                    }
+                    title={
+                      canDeleteBlueprint
+                        ? t.word.blueprintDelete
+                        : t.word.blueprintBundledHint
+                    }
+                    className={cn(
+                      "inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg border border-hairline bg-panel px-3 text-xs font-semibold text-ink-muted transition-colors hover:bg-bad-soft hover:text-bad disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-10",
+                      focusRing,
+                    )}
+                  >
+                    {deletingBlueprint ? <Spinner /> : <TrashIcon />}
+                    <span className="hidden sm:inline">
+                      {deletingBlueprint
+                        ? t.word.blueprintDeleting
+                        : t.word.blueprintDelete}
+                    </span>
+                  </button>
+                ) : null}
+              </div>
               <p id={blueprintHintId} className="mt-1.5 text-xs text-ink-subtle">
-                {blueprintHint}
+                {selectedBlueprint && !canDeleteBlueprint
+                  ? t.word.blueprintBundledHint
+                  : blueprintHint}
               </p>
             </div>
+          </div>
+
+          <div className="rounded-xl border border-hairline bg-panel-muted/50 px-3.5 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-sm font-medium text-ink">
+                  {t.word.blueprintUploadLabel}
+                </p>
+                <p className="mt-0.5 max-w-xl text-xs leading-5 text-ink-subtle">
+                  {t.word.blueprintUploadHint}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => uploadInputRef.current?.click()}
+                disabled={uploadingBlueprint}
+                className={cn(
+                  "inline-flex min-h-11 items-center gap-2 rounded-lg border border-hairline bg-panel px-3 text-sm font-semibold text-ink transition-colors hover:bg-panel-muted disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-10",
+                  focusRing,
+                )}
+              >
+                {uploadingBlueprint ? <Spinner /> : <UploadIcon />}
+                {uploadingBlueprint
+                  ? t.word.blueprintUploading
+                  : t.word.blueprintUploadButton}
+              </button>
+              <input
+                ref={uploadInputRef}
+                type="file"
+                accept=".docx,.pptx,.xlsx"
+                className="sr-only"
+                onChange={handleBlueprintUpload}
+                disabled={uploadingBlueprint}
+              />
+            </div>
+            {blueprintStatus ? (
+              <p
+                role="status"
+                className={cn(
+                  "mt-2 text-xs leading-5",
+                  blueprintStatus.tone === "ok" ? "text-ok" : "text-bad",
+                )}
+              >
+                {blueprintStatus.text}
+              </p>
+            ) : null}
           </div>
 
           {blueprintsError ? (

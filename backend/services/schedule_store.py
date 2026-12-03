@@ -25,9 +25,16 @@ SCHEDULES_COLLECTION = "schedules"
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 PROJECT_ROOT = BACKEND_DIR.parent
-RUNTIME_CACHE_DIR = PROJECT_ROOT / "runtime" / "cache"
+
+# Vercel only guarantees a writable ``/tmp`` directory. The schedule cache is
+# intentionally ephemeral: every cold start (or a stale/failed cache) rebuilds
+# it from MongoDB, which remains the durable source of truth.
+TEMP_ROOT = Path("/tmp") if Path("/tmp").is_dir() else Path(tempfile.gettempdir())
+DEFAULT_CACHE_DIR = TEMP_ROOT / "shift"
 SNAPSHOT_PATH_ENV = "SCHEDULE_SNAPSHOT_PATH"
-DEFAULT_SNAPSHOT_PATH = RUNTIME_CACHE_DIR / "schedule_snapshot.json"
+SNAPSHOT_TTL_ENV = "SCHEDULE_SNAPSHOT_TTL_SECONDS"
+DEFAULT_SNAPSHOT_PATH = DEFAULT_CACHE_DIR / "schedule_snapshot.json"
+DEFAULT_SNAPSHOT_TTL_SECONDS = 300.0
 SNAPSHOT_SCHEMA_VERSION = 1
 SYNC_VERSION = 1
 
@@ -382,11 +389,42 @@ def flatten_entries(parsed: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def snapshot_path() -> Path:
-    """Return the configured local snapshot path."""
+    """Return the configured snapshot path, never a repository-relative one.
+
+    ``SCHEDULE_SNAPSHOT_PATH`` may override the location explicitly. Relative
+    overrides are anchored under ``/tmp`` so an accidental deploy configuration
+    can never make the application write inside the read-only bundle.
+    """
     configured = os.getenv(SNAPSHOT_PATH_ENV, "").strip()
-    if configured:
-        return Path(configured).expanduser()
-    return DEFAULT_SNAPSHOT_PATH
+    if not configured:
+        return DEFAULT_SNAPSHOT_PATH
+    path = Path(configured).expanduser()
+    return path if path.is_absolute() else TEMP_ROOT / path
+
+
+def snapshot_ttl_seconds() -> float:
+    """Return the snapshot freshness window (0 disables time-based refresh)."""
+    raw = os.getenv(SNAPSHOT_TTL_ENV, "").strip()
+    if not raw:
+        return DEFAULT_SNAPSHOT_TTL_SECONDS
+    try:
+        return max(float(raw), 0.0)
+    except (TypeError, ValueError):
+        logger.warning("Invalid %s; using %.0fs", SNAPSHOT_TTL_ENV, DEFAULT_SNAPSHOT_TTL_SECONDS)
+        return DEFAULT_SNAPSHOT_TTL_SECONDS
+
+
+def snapshot_is_stale(path: Path | None = None) -> bool:
+    """Return whether the cache file is older than the configured TTL."""
+    ttl = snapshot_ttl_seconds()
+    if ttl <= 0:
+        return False
+    target = path or snapshot_path()
+    try:
+        age = max(time.time() - target.stat().st_mtime, 0.0)
+    except OSError:
+        return False
+    return age > ttl
 
 
 def _normalize_session(document: dict[str, Any]) -> dict[str, Any]:
@@ -482,10 +520,20 @@ def _valid_snapshot(snapshot: Any) -> bool:
     )
 
 
-def read_snapshot() -> dict[str, Any] | None:
-    """Return the valid local snapshot, or ``None`` if missing/invalid."""
+def read_snapshot(*, allow_stale: bool = False) -> dict[str, Any] | None:
+    """Return the local snapshot, or ``None`` if missing/invalid/stale.
+
+    Callers use the default (``allow_stale=False``) so reads and schedule
+    queries transparently fall back to :func:`refresh_snapshot_from_mongo`,
+    which also repopulates ``/tmp/shift/schedule_snapshot.json``. Status
+    endpoints can pass ``allow_stale=True`` to report the cache age separately.
+    """
+    path = snapshot_path()
+    if not allow_stale and snapshot_is_stale(path):
+        logger.info("Schedule snapshot at %s is stale; rebuilding from MongoDB", path)
+        return None
     try:
-        payload = json.loads(snapshot_path().read_text(encoding="utf-8"))
+        payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     return payload if _valid_snapshot(payload) else None
@@ -1041,13 +1089,13 @@ def snapshot_file_status() -> dict[str, Any]:
     if not path.is_file():
         return base
 
-    snapshot = read_snapshot()
+    snapshot = read_snapshot(allow_stale=True)
     if not snapshot:
         return {**base, "status": "invalid"}
 
     return {
         **base,
-        "status": "ready",
+        "status": "stale" if snapshot_is_stale(path) else "ready",
         "synced_at": snapshot.get("synced_at"),
         "sync_version": snapshot.get("sync_version"),
         "generated_at": snapshot.get("generated_at"),

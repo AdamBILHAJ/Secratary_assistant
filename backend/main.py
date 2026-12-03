@@ -18,7 +18,7 @@ from fastapi.responses import JSONResponse
 load_dotenv(Path(__file__).resolve().parent / ".env")
 
 from database import close_database, ping_database  # noqa: E402
-from routes import admin, auth, classrooms, documents, schedules
+from routes import admin, auth, blueprints, classrooms, documents, schedules
 from services.auth_service import seed_admin_user
 from services.schedule_store import refresh_snapshot_from_mongo
 
@@ -107,6 +107,7 @@ app.include_router(admin.router, prefix="/api")
 app.include_router(schedules.router, prefix="/api/schedules")
 app.include_router(classrooms.router, prefix="/api/classrooms")
 app.include_router(documents.router, prefix="/api/documents")
+app.include_router(blueprints.router, prefix="/api")
 
 # Singular compatibility alias for clients using the documented example path.
 app.add_api_route(
