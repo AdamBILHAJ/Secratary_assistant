@@ -443,6 +443,55 @@ class AdminGuardTests(unittest.TestCase):
         self.assertIn("configured", refresh.json()["gemini"])
         self.assertIn("refreshed", refresh.json()["refresh_note"].lower())
 
+    def test_admin_refresh_returns_snapshot_cache_status(self) -> None:
+        apply_test_auth(self, app)
+        cache_status = {
+            "status": "ready",
+            "path": "/tmp/shift/schedule_snapshot.json",
+            "exists": True,
+            "synced_at": "2026-12-03T10:00:00+00:00",
+            "sync_version": 1,
+            "generated_at": "2026-12-03T10:00:00+00:00",
+            "source_file": "timetable.pdf",
+            "counts": {"classes": 2, "rooms": 3, "sessions": 5},
+        }
+        raw_snapshot = {
+            "schema_version": 1,
+            "sync_version": 1,
+            "synced_at": "2026-12-03T10:00:00+00:00",
+            "generated_at": "2026-12-03T10:00:00+00:00",
+            "source_file": "timetable.pdf",
+            "week_start": "2026-09-07",
+            "counts": {"classes": 2, "rooms": 3, "sessions": 5},
+            "catalog": {},
+            "sessions": [],
+        }
+        with (
+            patch.object(
+                admin_route,
+                "ping_database",
+                new=AsyncMock(return_value={"status": "connected", "latency_ms": 12}),
+            ),
+            patch.object(admin_route, "snapshot_file_status", return_value=cache_status),
+            patch.object(
+                admin_route,
+                "refresh_snapshot_from_mongo",
+                new=AsyncMock(return_value=raw_snapshot),
+            ),
+            patch.object(
+                admin_route, "count_pending_users", new=AsyncMock(return_value=0)
+            ),
+        ):
+            response = self.client.post("/api/admin/refresh")
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["snapshot"], cache_status)
+        self.assertEqual(body["snapshot"]["status"], "ready")
+        self.assertEqual(
+            body["snapshot"]["synced_at"], "2026-12-03T10:00:00+00:00"
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
